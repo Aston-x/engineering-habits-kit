@@ -1,0 +1,100 @@
+{
+  "version": "1.0.0",
+  "repositoryPlaceholder": "https://github.com/Aston-x/engineering-habits-kit",
+  "mirrors": [
+    {
+      "id": "direct",
+      "name": "GitHub 官方直连",
+      "prefix": ""
+    },
+    {
+      "id": "gh-proxy",
+      "name": "gh-proxy.com 国内镜像（只拉不推）",
+      "prefix": "https://gh-proxy.com/"
+    },
+    {
+      "id": "ghproxy-net",
+      "name": "ghproxy.net 国内镜像（只拉不推）",
+      "prefix": "https://ghproxy.net/"
+    }
+  ],
+  "corePlugin": {
+    "id": "engineering-habits-kit",
+    "name": "工程纪律与排障技能套件（本体必装）",
+    "description": "随仓库默认安装：常驻基础规则、4 个按需 Skill 与选装插件管理面板。",
+    "required": true,
+    "targets": ["antigravity", "claude-code", "codex", "opencode", "kimi", "dsh", "qoder", "workbuddy", "doubao", "minimax", "zcode", "trae"]
+  },
+  "optionalPlugins": [
+    {
+      "id": "agy-fast",
+      "name": "agy-fast（MCP 合批读写加速）",
+      "category": "效率与配额优化",
+      "installKind": "git-plugin",
+      "platforms": ["antigravity", "codex", "claude-code", "opencode"],
+      "description": "将高频搜索、大文件切片大纲、多文件原子修改与并发检查合并为单次局部调用，减少对话轮次与 token 消耗。",
+      "homepage": "https://github.com/INK-Q/agy-fast",
+      "repoUrl": "https://github.com/INK-Q/agy-fast.git",
+      "pluginDirName": "agy-fast",
+      "mcpNpxConfig": {
+        "command": "npx",
+        "args": ["-y", "agy-fast", "mcp"]
+      },
+      "postInstallNote": "Antigravity 启用后建议开新会话加载 SessionStart 快照；通用 MCP 宿主也可通过 npx -y agy-fast mcp 挂载。"
+    },
+    {
+      "id": "usage-monitor",
+      "name": "Usage & Speed Monitor（速率与配额监控）",
+      "category": "观测与配额管理",
+      "installKind": "git-plugin",
+      "platforms": ["antigravity"],
+      "description": "零外部 npm 依赖，实时显示生成速度、TTFT、10 类上下文占比、配额池余量与子代理消耗分析。",
+      "homepage": "https://github.com/yuhuan-dev/antigravity-usage-monitor",
+      "repoUrl": "https://github.com/yuhuan-dev/antigravity-usage-monitor.git",
+      "pluginDirName": "usage-monitor",
+      "postInstallNote": "安装并启用后重启一次 Antigravity 即可挂载标题栏胶囊与侧栏监控面板。"
+    },
+    {
+      "id": "antigravity-chinese",
+      "name": "Antigravity 中文社区汉化指引",
+      "category": "中文交互与本地化",
+      "installKind": "external-guide",
+      "platforms": ["antigravity"],
+      "description": "提供 Antigravity 社区中文界面本地化方案与命令行补丁仓库入口（需按上游说明在退出客户端后应用补丁）。",
+      "homepage": "https://github.com/yiheng8023/antigravity-chinese",
+      "repoUrl": "https://github.com/yiheng8023/antigravity-chinese.git",
+      "cloneHint": "git clone https://github.com/yiheng8023/antigravity-chinese.git",
+      "postInstallNote": "桌面端补丁须完全退出客户端后运行其安装脚本，勿在正在运行的应用会话内直接覆盖 app.asar。"
+    },
+    {
+      "id": "context7",
+      "name": "Context7（实时文档检索）",
+      "category": "Marketplace 官方精选",
+      "installKind": "antigravity-marketplace",
+      "catalogId": "antigravity-plugins-partners/plugin/context7",
+      "platforms": ["antigravity"],
+      "description": "实时拉取特定版本的三方库官方文档与代码示例进入上下文，防止模型依赖过期记忆。",
+      "postInstallNote": "点击「在对话中生成安装卡片」由 Antigravity 直接渲染一键安装卡。"
+    },
+    {
+      "id": "chrome-devtools-plugin",
+      "name": "Chrome DevTools（浏览器自动化与排障）",
+      "category": "Marketplace 官方精选",
+      "installKind": "antigravity-marketplace",
+      "catalogId": "antigravity-plugins-official/plugin/chrome-devtools-plugin",
+      "platforms": ["antigravity"],
+      "description": "基于 Chrome DevTools 与 Puppeteer 的浏览器真实渲染调试、网络监控与性能分析插件。",
+      "postInstallNote": "点击「在对话中生成安装卡片」由 Antigravity 直接渲染一键安装卡。"
+    },
+    {
+      "id": "google-antigravity-sdk",
+      "name": "Google Antigravity SDK（Python Agent 开发）",
+      "category": "Marketplace 官方精选",
+      "installKind": "antigravity-marketplace",
+      "catalogId": "antigravity-plugins-official/plugin/google-antigravity-sdk",
+      "platforms": ["antigravity"],
+      "description": "使用官方 Antigravity Python SDK 构建、编排与调试自定义 AI Agent。",
+      "postInstallNote": "点击「在对话中生成安装卡片」由 Antigravity 直接渲染一键安装卡。"
+    }
+  ]
+}

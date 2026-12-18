@@ -1,0 +1,15 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+*$py.class
+
+# 构建与本地依赖
+mcp/ui-src/node_modules/
+mcp-ui-build/
+
+# 本地临时脱敏词表与测试输出（严禁提交到远端仓库）
+distill_words.txt
+*.sync-tmp
+_tmp_*/
+.DS_Store
+Thumbs.db

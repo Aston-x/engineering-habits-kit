@@ -1,0 +1,41 @@
+{
+  "_comment": "复制本文件为 config.json，把 <...> 占位换成你的真实路径。sync.py 从这里读所有路径。",
+
+  "rules_root": "<规则根目录，如 D:/ai-habits>",
+  "user_home": "<用户主目录，如 C:/Users/yourname>",
+  "tools_root": "<各 AI 工具安装父目录，如 D:/AI>",
+  "model_repo": "<本地模型存放处，如 D:/AI/Models>",
+  "system_drive": "C",
+
+  "_targets_comment": "全文型同步目标：{目标文件路径: kind}。kind 目前只有 'rules'。多数人用指针/摘要，这里留空即可。",
+  "targets": {},
+
+  "_pointer_comment": "指针型目标：{目标文件路径: 指向的 00-INDEX.md 路径}。agent 入口文件，只写索引+核心纪律。",
+  "pointer_targets": {
+    "<用户主目录>/.gemini/GEMINI.md": "<规则根目录>/rules/00-INDEX.md",
+    "<用户主目录>/.config/opencode/AGENTS.md": "<规则根目录>/rules/00-INDEX.md"
+  },
+
+  "_summary_comment": "摘要型目标：{源文件路径(在 summaries/下): 目标文件路径}。源文件手写维护，sync 时注入活事实。",
+  "summary_sources": {
+    "<规则根目录>/summaries/agent.example.md": "<用户主目录>/.codex/AGENTS.md"
+  },
+
+  "_envtools_comment": "ENV-TOOLS.txt 默认用排除法从 rules/ 拼装（排除 00/01/02/16 这类入口与元规则，确保新增 17+ 文档自动进入参考清单）。",
+  "envtools_exclude_prefixes": ["00-", "01-", "02-", "16-"],
+
+  "_audit_comment": "审计额外源（除 rules/*.md + RULES.md 外要审计的文件）。填占位符时自动跳过。",
+  "audit_extra_sources": ["<规则根目录>/ENV-TOOLS.txt"],
+
+  "_livefacts_comment": "活事实采集配置：磁盘盘符、代理进程名、代理端口、TUN 网卡匹配关键词、模型配置路径。",
+  "livefacts": {
+    "disks": ["C", "D"],
+    "proxy_process": "<代理进程名，如 clash-verge.exe 或留空>",
+    "proxy_port": null,
+    "tun_keywords": ["wintun", "tunnel"],
+    "model_config_path": "<用户主目录>/.codex/config.toml"
+  },
+
+  "_user_stub_comment": "USER.md 不存在时的骨架。留 null 则不创建 USER.md。",
+  "user_stub_target": null
+}
