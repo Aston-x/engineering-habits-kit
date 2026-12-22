@@ -7,6 +7,7 @@ PLUGINS=""
 AGENTS="auto"
 HOME_OVERRIDE=""
 OPEN_PORTAL=0
+DRY_RUN=0
 
 usage() {
   cat <<'EOF'
@@ -14,9 +15,10 @@ usage() {
   bash install.sh [参数]
 
 常用参数：
+  --dry-run                              仅预览探测结果与拟写入路径，不修改文件
   --mirror direct|gh-proxy|ghproxy-net   拉取选装插件路线（默认 direct）
   --plugins id1,id2                      额外安装选装开源插件
-  --agents auto|all|antigravity,qoder... 指定目标 Agent（默认 auto）
+  --agents auto|all|antigravity,doubao   指定目标 Agent（默认 auto，规则见 agents-map.json）
   --home <路径>                          覆盖默认目标用户主目录
   --open-portal                          安装完成后尝试打开离线插件选装页
   -h, --help                             显示帮助
@@ -25,6 +27,7 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
     --mirror) MIRROR="${2:-direct}"; shift 2 ;;
     --plugins) PLUGINS="${2:-}"; shift 2 ;;
     --agents) AGENTS="${2:-auto}"; shift 2 ;;
@@ -39,16 +42,110 @@ TARGET_HOME="${HOME_OVERRIDE:-$HOME}"
 TS="$(date +%Y%m%d-%H%M%S)"
 BACKUP_ROOT="$TARGET_HOME/.ai-habits-kit/backup/$TS"
 CORE_RULE_FILE="$REPO_ROOT/standalone-rules/AGENTS.core.md"
+AGENTS_MAP_FILE="$REPO_ROOT/agents-map.json"
 PLUGIN_SRC="$REPO_ROOT/antigravity-plugin/engineering-habits-kit"
 SKILLS_SRC="$REPO_ROOT/skills"
+MANAGED_MARKER_RE='CORE-RULES-SYNC-BEGIN|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护'
 
-if [ ! -f "$CORE_RULE_FILE" ] || [ ! -d "$PLUGIN_SRC" ]; then
+if [ ! -f "$CORE_RULE_FILE" ] || [ ! -f "$AGENTS_MAP_FILE" ] || [ ! -d "$PLUGIN_SRC" ]; then
   echo "[错误] 仓库文件不完整，请在仓库根目录执行本脚本。" >&2
   exit 1
 fi
 
+PY_BIN=""
+for cand in python3 python; do
+  if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import sys" >/dev/null 2>&1; then
+    PY_BIN="$(command -v "$cand")"
+    break
+  fi
+done
+
 echo "=== 工程纪律与排障技能套件安装报告 ==="
-echo "目标主目录: $TARGET_HOME"
+echo "模式: $([ "$DRY_RUN" -eq 1 ] && echo 'DryRun 只读预览' || echo '执行安装') | 目标主目录: $TARGET_HOME"
+
+# 解析 agents-map.json 并按真实标志路径 / 可执行命令 / 非空目录严格探测
+SELECTED_ROWS=()
+if [ -n "$PY_BIN" ]; then
+  while IFS= read -r line; do
+    [ -n "$line" ] && SELECTED_ROWS+=("$line")
+  done < <("$PY_BIN" - "$AGENTS_MAP_FILE" "$TARGET_HOME" "$AGENTS" "$HOME_OVERRIDE" <<'PYEOF'
+import json, os, shutil, sys
+
+map_path, target_home, agents_arg, home_override = sys.argv[1:5]
+data = json.load(open(map_path, "r", encoding="utf-8"))
+want = [x.strip().lower() for x in agents_arg.split(",") if x.strip()] or ["auto"]
+
+def resolve_base(d):
+    env_k = d.get("envHome") or ""
+    if env_k and not home_override and os.environ.get(env_k):
+        return os.environ[env_k]
+    if d.get("defaultHome"):
+        return os.path.join(target_home, d["defaultHome"])
+    return target_home
+
+def detect_reason(d, base):
+    for rp in d.get("probePaths") or []:
+        full = os.path.join(base, rp)
+        if os.path.exists(full):
+            return f"标志路径: {full}"
+    if not home_override:
+        for cmd in d.get("probeCmds") or []:
+            hit = shutil.which(cmd)
+            if hit:
+                return f"命令: {hit}"
+    nd = d.get("probeNonEmptyDir") or ""
+    if nd:
+        full_d = os.path.join(base, nd)
+        if os.path.isdir(full_d):
+            try:
+                if any(os.scandir(full_d)):
+                    return f"非空目录: {full_d}"
+            except OSError:
+                pass
+    return ""
+
+for d in data.get("agents") or []:
+    aid = str(d["id"])
+    base = resolve_base(d)
+    rule_p = os.path.join(base, d["rulePath"])
+    skill_p = os.path.join(base, d["skillDir"])
+    reason = detect_reason(d, base)
+    if "all" in want or aid in want:
+        why = reason or "用户显式指定"
+        print(f"{aid}|{d['name']}|{d['ruleKind']}|{rule_p}|{skill_p}|{why}")
+    elif "auto" in want and reason:
+        print(f"{aid}|{d['name']}|{d['ruleKind']}|{rule_p}|{skill_p}|{reason}")
+PYEOF
+  )
+else
+  echo "[提示] 未检测到可用 Python，跳过自动探测；仅向通用目录 ~/.agents/skills 部署 Skill。"
+fi
+
+HAS_ANTIGRAVITY=0
+echo "探测结果（目标 ${#SELECTED_ROWS[@]} 个）:"
+if [ ${#SELECTED_ROWS[@]} -eq 0 ]; then
+  echo "  未自动探测到满足标志条件的已安装 Agent；仅向通用目录 ~/.agents/skills/ 部署 Skill。"
+else
+  for row in "${SELECTED_ROWS[@]}"; do
+    IFS='|' read -r aid aname akind arule askill areason <<< "$row"
+    echo "  - $aid ($aname) [$areason]"
+    [ "$aid" = "antigravity" ] && HAS_ANTIGRAVITY=1
+  done
+fi
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo "[预览] 将同步通用技能目录: $TARGET_HOME/.agents/skills"
+  for row in "${SELECTED_ROWS[@]}"; do
+    IFS='|' read -r aid aname akind arule askill areason <<< "$row"
+    echo "[预览] $aid -> 规则: $arule | 技能: $askill"
+  done
+  if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
+    echo "[预览] 将部署 Antigravity 本体插件: $TARGET_HOME/.gemini/config/plugins/engineering-habits-kit"
+  else
+    echo "[预览] 未命中 Antigravity，跳过创建 .gemini/config/plugins/"
+  fi
+  exit 0
+fi
 
 backup_file() {
   local src="$1"
@@ -63,28 +160,18 @@ backup_file() {
 upsert_marker_block() {
   local target="$1"
   local core_file="$2"
-  if [ -f "$target" ] && grep -q "ai-habits sync\.py" "$target" 2>/dev/null; then
+  if [ -f "$target" ] && grep -Eq "$MANAGED_MARKER_RE" "$target" 2>/dev/null; then
     echo "SKIPPED_SYNC"
     return 0
   fi
   mkdir -p "$(dirname "$target")"
-  if [ -f "$target" ]; then
-    backup_file "$target"
-  fi
+  [ -f "$target" ] && backup_file "$target"
 
   local begin_tag="<!-- BEGIN: engineering-habits-core -->"
   local end_tag="<!-- END: engineering-habits-core -->"
 
-  local py_bin=""
-  for cand in python3 python; do
-    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import sys" >/dev/null 2>&1; then
-      py_bin="$(command -v "$cand")"
-      break
-    fi
-  done
-
-  if [ -n "$py_bin" ]; then
-    "$py_bin" - "$target" "$core_file" "$begin_tag" "$end_tag" <<'PYEOF'
+  if [ -n "$PY_BIN" ]; then
+    "$PY_BIN" - "$target" "$core_file" "$begin_tag" "$end_tag" <<'PYEOF'
 import os, re, sys
 target, core_path, btag, etag = sys.argv[1:5]
 core = open(core_path, "r", encoding="utf-8").read().replace("\r\n", "\n").strip()
@@ -107,7 +194,6 @@ with open(target, "w", encoding="utf-8", newline="\n") as f:
 print(status)
 PYEOF
   else
-    # 无 Python 时安全追加或创建（不破坏原有内容）
     if [ -f "$target" ] && grep -q "$begin_tag" "$target" 2>/dev/null; then
       local tmp="${target}.tmp.$$"
       awk -v b="$begin_tag" -v e="$end_tag" '
@@ -129,7 +215,7 @@ PYEOF
 
 write_standalone_rule() {
   local target="$1"
-  if [ -f "$target" ] && grep -q "ai-habits sync\.py" "$target" 2>/dev/null; then
+  if [ -f "$target" ] && grep -Eq "$MANAGED_MARKER_RE" "$target" 2>/dev/null; then
     echo "SKIPPED_SYNC"
     return 0
   fi
@@ -139,54 +225,10 @@ write_standalone_rule() {
   echo "WRITTEN"
 }
 
-# 定义支持列表：id|名称|探测路径|规则类型|规则文件路径|Skill路径
-DSH_HOME_VAL="${DSH_HOME:-$TARGET_HOME/.dsh}"
-[ -n "$HOME_OVERRIDE" ] && DSH_HOME_VAL="$TARGET_HOME/.dsh"
-
-AGENT_ROWS=(
-  "antigravity|Antigravity|$TARGET_HOME/.gemini|marker|$TARGET_HOME/.gemini/GEMINI.md|$TARGET_HOME/.gemini/config/skills"
-  "claude-code|Claude Code|$TARGET_HOME/.claude|marker|$TARGET_HOME/.claude/CLAUDE.md|$TARGET_HOME/.claude/skills"
-  "codex|Codex|$TARGET_HOME/.codex|marker|$TARGET_HOME/.codex/AGENTS.md|$TARGET_HOME/.codex/skills"
-  "opencode|OpenCode|$TARGET_HOME/.config/opencode|marker|$TARGET_HOME/.config/opencode/AGENTS.md|$TARGET_HOME/.config/opencode/skills"
-  "kimi|Kimi Code|$TARGET_HOME/.kimi-code|marker|$TARGET_HOME/.kimi-code/AGENTS.md|$TARGET_HOME/.kimi-code/skills"
-  "dsh|DeepSeek Harness|$DSH_HOME_VAL|marker|$DSH_HOME_VAL/AGENTS.md|$DSH_HOME_VAL/skills"
-  "qoder|Qoder CN|$TARGET_HOME/.qoder-cn|standalone|$TARGET_HOME/.qoder-cn/rules/00-engineering-habits.md|$TARGET_HOME/.qoder-cn/skills"
-  "workbuddy|WorkBuddy|$TARGET_HOME/.workbuddy|standalone|$TARGET_HOME/.workbuddy/rules/00-engineering-habits.md|$TARGET_HOME/.workbuddy/skills"
-  "doubao|豆包电脑版|$TARGET_HOME/Doubao|marker|$TARGET_HOME/Doubao/AGENTS.md|$TARGET_HOME/Doubao/skills"
-  "minimax|MiniMax Code|$TARGET_HOME/.minimax|marker|$TARGET_HOME/.minimax/AGENTS.md|$TARGET_HOME/.minimax/skills"
-  "zcode|ZCode|$TARGET_HOME/.zcode|marker|$TARGET_HOME/.zcode/AGENTS.md|$TARGET_HOME/.zcode/skills"
-  "trae|Trae / Trae CN|$TARGET_HOME/.trae-cn|standalone|$TARGET_HOME/.trae-cn/rules/00-engineering-habits.md|$TARGET_HOME/.trae-cn/skills"
-)
-
-SELECTED_ROWS=()
-if [ "$AGENTS" = "all" ]; then
-  SELECTED_ROWS=("${AGENT_ROWS[@]}")
-elif [ "$AGENTS" = "auto" ]; then
-  for row in "${AGENT_ROWS[@]}"; do
-    IFS='|' read -r aid aname adetect akind arule askill <<< "$row"
-    if [ -d "$adetect" ]; then
-      SELECTED_ROWS+=("$row")
-    fi
-  done
-  if [ ${#SELECTED_ROWS[@]} -eq 0 ]; then
-    SELECTED_ROWS+=("${AGENT_ROWS[0]}")
-  fi
-else
-  IFS=',' read -ra WANT_IDS <<< "$AGENTS"
-  for row in "${AGENT_ROWS[@]}"; do
-    IFS='|' read -r aid aname adetect akind arule askill <<< "$row"
-    for w in "${WANT_IDS[@]}"; do
-      if [ "$aid" = "$w" ]; then
-        SELECTED_ROWS+=("$row")
-      fi
-    done
-  done
-fi
-
 # 1. 部署全量 Skill
 SKILL_TARGETS=("$TARGET_HOME/.agents/skills")
 for row in "${SELECTED_ROWS[@]}"; do
-  IFS='|' read -r aid aname adetect akind arule askill <<< "$row"
+  IFS='|' read -r aid aname akind arule askill areason <<< "$row"
   seen=0
   for s in "${SKILL_TARGETS[@]}"; do
     [ "$s" = "$askill" ] && seen=1
@@ -206,24 +248,25 @@ for sd in "${SKILL_TARGETS[@]}"; do
   echo "[已确认] 技能集 (${cnt} 个): $sd"
 done
 
-# 2. 部署必装本体插件
-PLUGIN_DST="$TARGET_HOME/.gemini/config/plugins/engineering-habits-kit"
-mkdir -p "$(dirname "$PLUGIN_DST")"
-rm -rf "$PLUGIN_DST"
-cp -R "$PLUGIN_SRC" "$PLUGIN_DST"
+# 2. 仅在目标包含 Antigravity 时部署本体插件
+if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
+  PLUGIN_DST="$TARGET_HOME/.gemini/config/plugins/engineering-habits-kit"
+  mkdir -p "$(dirname "$PLUGIN_DST")"
+  rm -rf "$PLUGIN_DST"
+  cp -R "$PLUGIN_SRC" "$PLUGIN_DST"
 
-NODE_BIN="$(command -v node || true)"
-if [ -n "$NODE_BIN" ]; then
-  NODE_CMD="$NODE_BIN"
-  if command -v cygpath >/dev/null 2>&1; then
-    NODE_CMD="$(cygpath -w "$NODE_BIN")"
-    case "$NODE_CMD" in
-      *.exe) ;;
-      *) [ -f "${NODE_CMD}.exe" ] && NODE_CMD="${NODE_CMD}.exe" ;;
-    esac
-  fi
-  NODE_CMD_JSON="${NODE_CMD//\\/\\\\}"
-  cat > "$PLUGIN_DST/mcp_config.json" <<EOF
+  NODE_BIN="$(command -v node || true)"
+  if [ -n "$NODE_BIN" ]; then
+    NODE_CMD="$NODE_BIN"
+    if command -v cygpath >/dev/null 2>&1; then
+      NODE_CMD="$(cygpath -w "$NODE_BIN")"
+      case "$NODE_CMD" in
+        *.exe) ;;
+        *) [ -f "${NODE_CMD}.exe" ] && NODE_CMD="${NODE_CMD}.exe" ;;
+      esac
+    fi
+    NODE_CMD_JSON="${NODE_CMD//\\/\\\\}"
+    cat > "$PLUGIN_DST/mcp_config.json" <<EOF
 {
   "mcpServers": {
     "panel": {
@@ -235,23 +278,26 @@ if [ -n "$NODE_BIN" ]; then
   }
 }
 EOF
-fi
-if [ -f "$PLUGIN_DST/plugin.json" ] && [ -f "$PLUGIN_DST/assets/plugins-panel.html" ]; then
-  echo "[已确认] 本体必装插件: $PLUGIN_DST (Node=${NODE_BIN:-未检测到})"
+  fi
+  if [ -f "$PLUGIN_DST/plugin.json" ] && [ -f "$PLUGIN_DST/assets/plugins-panel.html" ]; then
+    echo "[已确认] 本体必装插件: $PLUGIN_DST (Node=${NODE_BIN:-未检测到})"
+  else
+    echo "[已失败] 本体必装插件验证失败: $PLUGIN_DST"
+  fi
 else
-  echo "[已失败] 本体必装插件验证失败: $PLUGIN_DST"
+  echo "[已跳过] 未命中 Antigravity，跳过部署 .gemini/config/plugins/engineering-habits-kit"
 fi
 
-# 3. 落地各 Agent 常驻硬规则
+# 3. 落地各 Agent 常驻规则
 for row in "${SELECTED_ROWS[@]}"; do
-  IFS='|' read -r aid aname adetect akind arule askill <<< "$row"
+  IFS='|' read -r aid aname akind arule askill areason <<< "$row"
   if [ "$akind" = "standalone" ]; then
     res="$(write_standalone_rule "$arule")"
   else
     res="$(upsert_marker_block "$arule" "$CORE_RULE_FILE")"
   fi
   if [ "$res" = "SKIPPED_SYNC" ]; then
-    echo "[已跳过] $aname 硬规则（由本地 sync.py 托管）: $arule"
+    echo "[已跳过] $aname 硬规则（检测到外部同步托管标记）: $arule"
   elif [ -f "$arule" ]; then
     echo "[已确认] $aname 硬规则 ($res): $arule"
   else
@@ -288,11 +334,13 @@ if [ -n "$PLUGINS" ]; then
 fi
 
 echo ""
-echo "=== 安装完成，后续选装插件入口 ==="
-echo "  1) Antigravity 内置弹窗：打开右侧栏 '+' -> '插件选装'，或在对话输入「打开插件选装管理面板」"
-echo "  2) 通用/中国 Agent 离线页：$REPO_ROOT/plugins-portal/index.html"
-echo "  3) 终端命令行安装选装：python scripts/open_plugin_selector.py --cli"
-[ -d "$BACKUP_ROOT" ] && echo "  4) 已修改文件的自动备份位置：$BACKUP_ROOT"
+echo "=== 安装完成 ==="
+if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
+  echo "  1) Antigravity 内置面板：打开右侧栏 '+' -> '插件选装'，或在对话输入「打开插件选装管理面板」"
+fi
+echo "  - 通用离线选装页：$REPO_ROOT/plugins-portal/index.html"
+echo "  - 终端命令行选装：python scripts/open_plugin_selector.py --cli"
+[ -d "$BACKUP_ROOT" ] && echo "  - 自动备份位置：$BACKUP_ROOT"
 
 if [ "$OPEN_PORTAL" -eq 1 ]; then
   if command -v xdg-open >/dev/null 2>&1; then

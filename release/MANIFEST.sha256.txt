@@ -2,5 +2,5 @@
 69b4a8908a23a01e25f7cc7d27de3682f4a84764ba9f4f7d10bfb8664f2b142f  runtime-evidence-debugging.zip (9975 bytes)
 08790490af399f4071c01a5ad7eb78865f909ebde2d6d8579cf6e1893af98395  safe-engineering-verification.zip (12107 bytes)
 e4164b5050a67195f1e9bbcaf4257390105746960605bf129149c2338b740f47  windows-agent-pitfalls.zip (14311 bytes)
-ce399ec2ef1187f7f3e4e245570727557689c430b5ec23f25dfe0bf03de4435f  skills-all-in-one.zip (102774 bytes)
-794988281ce98adfdf77b53da463d5a9443d510e17950478530e7613f22dbe05  engineering-habits-kit-plugin.zip (177074 bytes)
+0bd3c5b4fe9ae10bf254547bdae86949be9f3aecf01bd1bd8a9f05824793741b  skills-all-in-one.zip (102836 bytes)
+8f51fe73964ba7cd1429fbd57c12acee89285c95ddc2c76104e2ef72f364beb3  engineering-habits-kit-plugin.zip (178331 bytes)

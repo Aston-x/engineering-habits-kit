@@ -6,7 +6,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import readline from 'node:readline';
@@ -72,23 +72,59 @@ function detectInstalledPlugins(catalog) {
   return result;
 }
 
+function isCommandInPath(cmdName) {
+  if (!cmdName) return false;
+  const pathEnv = process.env.PATH || '';
+  const sep = process.platform === 'win32' ? ';' : ':';
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  for (const dir of pathEnv.split(sep)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      if (existsSync(join(dir, cmdName + ext))) return true;
+    }
+  }
+  return false;
+}
+
+function getAgentsMap() {
+  const candidates = [
+    join(PLUGIN_ROOT, 'assets', 'agents-map.json'),
+    join(PLUGIN_ROOT, 'agents-map.json'),
+    resolve(PLUGIN_ROOT, '..', '..', 'agents-map.json'),
+  ];
+  for (const p of candidates) {
+    const data = readJsonSafe(p);
+    if (data && Array.isArray(data.agents)) return data.agents;
+  }
+  return [];
+}
+
 function detectAgents() {
   const home = homedir();
-  const checks = [
-    ['Antigravity', join(home, '.gemini')],
-    ['Claude Code', join(home, '.claude')],
-    ['Codex', join(home, '.codex')],
-    ['OpenCode', join(home, '.config', 'opencode')],
-    ['Kimi Code', join(home, '.kimi-code')],
-    ['DeepSeek Harness', process.env.DSH_HOME || join(home, '.dsh')],
-    ['Qoder CN', join(home, '.qoder-cn')],
-    ['WorkBuddy', join(home, '.workbuddy')],
-    ['豆包电脑版', join(home, 'Doubao')],
-    ['MiniMax Code', join(home, '.minimax')],
-    ['ZCode', join(home, '.zcode')],
-    ['Trae / Trae CN', join(home, '.trae-cn'), join(home, '.trae')],
-  ];
-  return checks.filter(([, ...dirs]) => dirs.some((d) => existsSync(d))).map(([name]) => name);
+  const defs = getAgentsMap();
+  const detected = [];
+  for (const d of defs) {
+    let base = home;
+    if (d.envHome && process.env[d.envHome]) {
+      base = process.env[d.envHome];
+    } else if (d.defaultHome) {
+      base = join(home, d.defaultHome);
+    }
+    let hit = (d.probePaths || []).some((rp) => existsSync(join(base, rp)));
+    if (!hit && (d.probeCmds || []).some((c) => isCommandInPath(c))) {
+      hit = true;
+    }
+    if (!hit && d.probeNonEmptyDir) {
+      const nd = join(base, d.probeNonEmptyDir);
+      try {
+        if (existsSync(nd) && readdirSync(nd).length > 0) hit = true;
+      } catch {
+        // 忽略读取异常
+      }
+    }
+    if (hit) detected.push(d.name || d.id);
+  }
+  return detected;
 }
 
 function getStatusPayload() {

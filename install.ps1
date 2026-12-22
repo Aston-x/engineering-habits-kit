@@ -2,13 +2,14 @@
 .SYNOPSIS
     工程纪律与排障技能套件 —— Windows 自动静默安装器
 .DESCRIPTION
-    默认采用静默模式：自动探测已安装的国内外 AI Agent，安全备份后写入常驻硬规则（保留用户原有配置），
-    安装必装本体插件（含内置插件选装管理面板）与全部 Skill，并支持选装开源插件。
+    读取根目录 agents-map.json，仅按真实标志文件、可执行命令或非空配置目录探测目标 Agent，
+    默认采用静默模式并先自动备份再写入通用常驻规则与全部 Skill。未检测到 Antigravity 时不会创建 .gemini 目录。
 #>
 [CmdletBinding()]
 param(
     [switch]$Interactive,
     [switch]$NoElevate,
+    [switch]$DryRun,
     [string]$LogFile = "",
     [ValidateSet("direct", "gh-proxy", "ghproxy-net")]
     [string]$Mirror = "direct",
@@ -32,9 +33,10 @@ if ($Help) {
   .\install.ps1 [参数]            直接通过 PowerShell 安装
 
 常用参数：
+  -DryRun                               仅预览探测结果与拟写入路径，不修改任何文件
   -Mirror direct|gh-proxy|ghproxy-net   拉取选装插件使用的路线（默认 direct）
   -Plugins agy-fast,usage-monitor       额外安装指定的开源选装插件
-  -Agents auto|all|antigravity,qoder... 指定目标 Agent（默认 auto 自动探测已装）
+  -Agents auto|all|antigravity,doubao   指定目标 Agent（默认 auto，规则见 agents-map.json）
   -Interactive                          进入交互挑选模式
   -OpenPortal                           安装后打开离线跟随系统主题的选装插件页
   -HomeOverride <路径>                  覆盖默认目标用户主目录
@@ -48,6 +50,7 @@ $TargetHome = if ($HomeOverride) { $HomeOverride } else { $env:USERPROFILE }
 $Timestamp = (Get-Date).ToString("yyyyMMdd-HHmmss")
 $BackupRoot = Join-Path $TargetHome ".ai-habits-kit\backup\$Timestamp"
 $Script:Logs = New-Object System.Collections.Generic.List[string]
+$ManagedMarkerRegex = "CORE-RULES-SYNC-BEGIN|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护"
 
 function Write-Log {
     param([string]$Message)
@@ -118,7 +121,7 @@ function Upsert-RuleMarkerBlock {
 
     if (Test-Path -LiteralPath $TargetPath) {
         $existing = Read-Utf8Safe -Path $TargetPath
-        if ($existing -match "ai-habits sync\.py") {
+        if ($existing -match $ManagedMarkerRegex) {
             return "SKIPPED_SYNC"
         }
         Backup-IfExists -Path $TargetPath
@@ -158,38 +161,83 @@ function Test-IsAdmin {
     }
 }
 
-# 1. 读源资产
+function Resolve-AgentBaseDir {
+    param($Def)
+    if ($Def.envHome) {
+        $envVal = [Environment]::GetEnvironmentVariable([string]$Def.envHome)
+        if ($envVal -and -not $HomeOverride) {
+            return $envVal
+        }
+        if ($Def.defaultHome) {
+            return Join-Path $TargetHome ([string]$Def.defaultHome)
+        }
+    }
+    return $TargetHome
+}
+
+function Get-AgentDetectionReason {
+    param($Def, [string]$BaseDir)
+    foreach ($rp in @($Def.probePaths)) {
+        if (-not $rp) { continue }
+        $full = Join-Path $BaseDir ($rp -replace '/', '\')
+        if (Test-Path -LiteralPath $full) {
+            return "标志路径: $full"
+        }
+    }
+    if (-not $HomeOverride) {
+        foreach ($cmdName in @($Def.probeCmds)) {
+            if (-not $cmdName) { continue }
+            $found = Get-Command $cmdName -ErrorAction SilentlyContinue
+            if ($found -and $found.Source) {
+                return "命令: $($found.Source)"
+            }
+        }
+    }
+    if ($Def.probeNonEmptyDir) {
+        $nd = Join-Path $BaseDir ($Def.probeNonEmptyDir -replace '/', '\')
+        if (Test-Path -LiteralPath $nd -PathType Container) {
+            $firstItem = Get-ChildItem -LiteralPath $nd -Force -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($firstItem) {
+                return "非空目录: $nd"
+            }
+        }
+    }
+    return ""
+}
+
+# 1. 读源资产与通用 Agent 映射清单
 $CatalogPath = Join-Path $RepoRoot "plugins-catalog.json"
+$AgentsMapPath = Join-Path $RepoRoot "agents-map.json"
 $CoreRulePath = Join-Path $RepoRoot "standalone-rules\AGENTS.core.md"
 $PluginSrc = Join-Path $RepoRoot "antigravity-plugin\engineering-habits-kit"
 $SkillsSrc = Join-Path $RepoRoot "skills"
 
 if (-not (Test-Path -LiteralPath $CatalogPath)) { throw "缺少 plugins-catalog.json" }
+if (-not (Test-Path -LiteralPath $AgentsMapPath)) { throw "缺少 agents-map.json" }
 if (-not (Test-Path -LiteralPath $CoreRulePath)) { throw "缺少 standalone-rules\AGENTS.core.md" }
 
 $Catalog = Read-Utf8Safe -Path $CatalogPath | ConvertFrom-Json
+$AgentsMap = Read-Utf8Safe -Path $AgentsMapPath | ConvertFrom-Json
 $CoreRuleText = Read-Utf8Safe -Path $CoreRulePath
 $IsAdmin = Test-IsAdmin
 
 Write-Log "=== 工程纪律与排障技能套件安装报告 ==="
-Write-Log ("权限状态: {0} | 目标主目录: {1}" -f ($(if ($IsAdmin) { "管理员提权模式" } else { "当前用户模式" }), $TargetHome))
+Write-Log ("模式: {0} | 权限: {1} | 目标主目录: {2}" -f ($(if ($DryRun) { "DryRun 只读预览" } else { "执行安装" }), $(if ($IsAdmin) { "管理员提权模式" } else { "当前用户模式" }), $TargetHome))
 
-# 2. 定义探测与支持的国内外 Agent 矩阵
-$dshHome = if ($env:DSH_HOME -and -not $HomeOverride) { $env:DSH_HOME } else { Join-Path $TargetHome ".dsh" }
-$AgentDefs = @(
-    @{ Id="antigravity"; Name="Antigravity"; Detect=(Join-Path $TargetHome ".gemini"); RuleKind="marker"; RulePath=(Join-Path $TargetHome ".gemini\GEMINI.md"); SkillDir=(Join-Path $TargetHome ".gemini\config\skills") },
-    @{ Id="claude-code"; Name="Claude Code"; Detect=(Join-Path $TargetHome ".claude"); RuleKind="marker"; RulePath=(Join-Path $TargetHome ".claude\CLAUDE.md"); SkillDir=(Join-Path $TargetHome ".claude\skills") },
-    @{ Id="codex";       Name="Codex";       Detect=(Join-Path $TargetHome ".codex");  RuleKind="marker"; RulePath=(Join-Path $TargetHome ".codex\AGENTS.md");  SkillDir=(Join-Path $TargetHome ".codex\skills") },
-    @{ Id="opencode";    Name="OpenCode";    Detect=(Join-Path $TargetHome ".config\opencode"); RuleKind="marker"; RulePath=(Join-Path $TargetHome ".config\opencode\AGENTS.md"); SkillDir=(Join-Path $TargetHome ".config\opencode\skills") },
-    @{ Id="kimi";        Name="Kimi Code";   Detect=(Join-Path $TargetHome ".kimi-code"); RuleKind="marker"; RulePath=(Join-Path $TargetHome ".kimi-code\AGENTS.md"); SkillDir=(Join-Path $TargetHome ".kimi-code\skills") },
-    @{ Id="dsh";         Name="DeepSeek Harness"; Detect=$dshHome; RuleKind="marker"; RulePath=(Join-Path $dshHome "AGENTS.md"); SkillDir=(Join-Path $dshHome "skills") },
-    @{ Id="qoder";       Name="Qoder CN";    Detect=(Join-Path $TargetHome ".qoder-cn"); RuleKind="standalone"; RulePath=(Join-Path $TargetHome ".qoder-cn\rules\00-engineering-habits.md"); SkillDir=(Join-Path $TargetHome ".qoder-cn\skills") },
-    @{ Id="workbuddy";   Name="WorkBuddy";   Detect=(Join-Path $TargetHome ".workbuddy"); RuleKind="standalone"; RulePath=(Join-Path $TargetHome ".workbuddy\rules\00-engineering-habits.md"); SkillDir=(Join-Path $TargetHome ".workbuddy\skills") },
-    @{ Id="doubao";      Name="豆包电脑版";   Detect=(Join-Path $TargetHome "Doubao"); RuleKind="marker"; RulePath=(Join-Path $TargetHome "Doubao\AGENTS.md"); SkillDir=(Join-Path $TargetHome "Doubao\skills") },
-    @{ Id="minimax";     Name="MiniMax Code"; Detect=(Join-Path $TargetHome ".minimax"); RuleKind="marker"; RulePath=(Join-Path $TargetHome ".minimax\AGENTS.md"); SkillDir=(Join-Path $TargetHome ".minimax\skills") },
-    @{ Id="zcode";       Name="ZCode";       Detect=(Join-Path $TargetHome ".zcode"); RuleKind="marker"; RulePath=(Join-Path $TargetHome ".zcode\AGENTS.md"); SkillDir=(Join-Path $TargetHome ".zcode\skills") },
-    @{ Id="trae";        Name="Trae / Trae CN"; Detect=(Join-Path $TargetHome ".trae-cn"); RuleKind="standalone"; RulePath=(Join-Path $TargetHome ".trae-cn\rules\00-engineering-habits.md"); SkillDir=(Join-Path $TargetHome ".trae-cn\skills") }
-)
+# 2. 按 agents-map.json 严格探测（不再仅凭空目录判定，不保底写入 .gemini）
+$AgentDefs = @()
+foreach ($d in @($AgentsMap.agents)) {
+    $baseDir = Resolve-AgentBaseDir -Def $d
+    $reason = Get-AgentDetectionReason -Def $d -BaseDir $baseDir
+    $AgentDefs += [PSCustomObject]@{
+        Id       = [string]$d.id
+        Name     = [string]$d.name
+        RuleKind = [string]$d.ruleKind
+        RulePath = Join-Path $baseDir (([string]$d.rulePath) -replace '/', '\')
+        SkillDir = Join-Path $baseDir (([string]$d.skillDir) -replace '/', '\')
+        Reason   = $reason
+    }
+}
 
 $ExpandedAgents = New-Object System.Collections.Generic.List[string]
 foreach ($aArg in $Agents) {
@@ -205,11 +253,7 @@ if ($ExpandedAgents -contains "all") {
     $TargetAgents = $AgentDefs
 } elseif ($ExpandedAgents -contains "auto") {
     foreach ($a in $AgentDefs) {
-        if (Test-Path -LiteralPath $a.Detect) { $TargetAgents += $a }
-    }
-    # 若纯净机暂未建任何配置目录，保底初始化 Antigravity 规则入口
-    if ($TargetAgents.Count -eq 0) {
-        $TargetAgents += $AgentDefs[0]
+        if ($a.Reason) { $TargetAgents += $a }
     }
 } else {
     foreach ($a in $AgentDefs) {
@@ -217,7 +261,37 @@ if ($ExpandedAgents -contains "all") {
     }
 }
 
-# 3. 必装步骤 A：安装全部标准 Skill 到通用目录 ~/.agents/skills 及各已探测 Agent
+Write-Log ("探测结果（目标 {0} 个）:" -f $TargetAgents.Count)
+if ($TargetAgents.Count -eq 0) {
+    Write-Log "  未自动探测到满足标志条件的已安装 Agent；仅向通用目录 ~/.agents/skills/ 部署 Skill（可用 -Agents <id> 显式指定或编辑 agents-map.json）。"
+} else {
+    foreach ($a in $TargetAgents) {
+        $why = if ($a.Reason) { $a.Reason } else { "用户显式指定" }
+        Write-Log ("  - {0} ({1}) [{2}]" -f $a.Id, $a.Name, $why)
+    }
+}
+
+$ShouldInstallAntigravityPlugin = @($TargetAgents | Where-Object { $_.Id -eq "antigravity" }).Count -gt 0
+
+if ($DryRun) {
+    $CommonSkillsDir = Join-Path $TargetHome ".agents\skills"
+    Write-Log ("[预览] 将同步通用技能目录: {0}" -f $CommonSkillsDir)
+    foreach ($a in $TargetAgents) {
+        Write-Log ("[预览] {0} -> 规则: {1} | 技能: {2}" -f $a.Id, $a.RulePath, $a.SkillDir)
+    }
+    if ($ShouldInstallAntigravityPlugin) {
+        Write-Log ("[预览] 将部署 Antigravity 本体插件: {0}" -f (Join-Path $TargetHome ".gemini\config\plugins\engineering-habits-kit"))
+    } else {
+        Write-Log "[预览] 未命中 Antigravity，跳过创建 .gemini\config\plugins\ 目录"
+    }
+    if ($LogFile) {
+        $Script:Logs.Add("[DONE]") | Out-Null
+        Write-Utf8NoBomLf -Path $LogFile -Text ($Script:Logs -join "`n")
+    }
+    exit 0
+}
+
+# 3. 部署全部标准 Skill 到通用目录 ~/.agents/skills 及各目标 Agent
 $SkillDirs = New-Object System.Collections.Generic.List[string]
 $CommonSkillsDir = Join-Path $TargetHome ".agents\skills"
 $SkillDirs.Add($CommonSkillsDir) | Out-Null
@@ -240,35 +314,39 @@ foreach ($sd in $SkillDirs) {
     Write-Log ("[{0}] 技能集 ({1} 个): {2}" -f ($(if ($okAll) { "已确认" } else { "已失败" }), $SkillFolders.Count, $sd))
 }
 
-# 4. 必装步骤 B：必装本体插件 engineering-habits-kit（含内置 MCP 选装面板）
-$PluginDst = Join-Path $TargetHome ".gemini\config\plugins\engineering-habits-kit"
-Copy-DirClean -Src $PluginSrc -Dst $PluginDst
+# 4. 仅在目标包含 Antigravity 时部署本体插件，避免污染无 Antigravity 的机器
+if ($ShouldInstallAntigravityPlugin) {
+    $PluginDst = Join-Path $TargetHome ".gemini\config\plugins\engineering-habits-kit"
+    Copy-DirClean -Src $PluginSrc -Dst $PluginDst
 
-$NodeBin = Resolve-NodePath
-$McpCfgPath = Join-Path $PluginDst "mcp_config.json"
-if ($NodeBin) {
-    $mcpObj = @{
-        mcpServers = @{
-            panel = @{
-                command = $NodeBin
-                args = @('${PLUGIN_ROOT}/mcp/server.mjs')
+    $NodeBin = Resolve-NodePath
+    $McpCfgPath = Join-Path $PluginDst "mcp_config.json"
+    if ($NodeBin) {
+        $mcpObj = @{
+            mcpServers = @{
+                panel = @{
+                    command = $NodeBin
+                    args = @('${PLUGIN_ROOT}/mcp/server.mjs')
+                }
             }
         }
+        $mcpJson = $mcpObj | ConvertTo-Json -Depth 5
+        Write-Utf8NoBomLf -Path $McpCfgPath -Text ($mcpJson + "`n")
     }
-    $mcpJson = $mcpObj | ConvertTo-Json -Depth 5
-    Write-Utf8NoBomLf -Path $McpCfgPath -Text ($mcpJson + "`n")
+
+    $VerifyPluginOk = (Test-Path -LiteralPath (Join-Path $PluginDst "plugin.json")) -and (Test-Path -LiteralPath (Join-Path $PluginDst "assets\plugins-panel.html"))
+    Write-Log ("[{0}] 本体必装插件: {1} (Node={2})" -f ($(if ($VerifyPluginOk) { "已确认" } else { "已失败" }), $PluginDst, $(if ($NodeBin) { $NodeBin } else { "未检测到Node.js，弹窗需安装Node20+" })))
+} else {
+    Write-Log "[已跳过] 未命中 Antigravity，跳过部署 .gemini\config\plugins\engineering-habits-kit"
 }
 
-$VerifyPluginOk = (Test-Path -LiteralPath (Join-Path $PluginDst "plugin.json")) -and (Test-Path -LiteralPath (Join-Path $PluginDst "assets\plugins-panel.html"))
-Write-Log ("[{0}] 本体必装插件: {1} (Node={2})" -f ($(if ($VerifyPluginOk) { "已确认" } else { "已失败" }), $PluginDst, $(if ($NodeBin) { $NodeBin } else { "未检测到Node.js，弹窗需安装Node20+" })))
-
-# 5. 必装步骤 C：静默落实各检测到的国内/国际 Agent 常驻硬规则
+# 5. 落实目标 Agent 常驻规则（检测到受控托管标记则跳过）
 foreach ($a in $TargetAgents) {
     if ($a.RuleKind -eq "standalone") {
         if (Test-Path -LiteralPath $a.RulePath) {
             $oldTxt = Read-Utf8Safe -Path $a.RulePath
-            if ($oldTxt -match "ai-habits sync\.py") {
-                Write-Log ("[已跳过] {0} 硬规则（由本地 sync.py 托管）: {1}" -f $a.Name, $a.RulePath)
+            if ($oldTxt -match $ManagedMarkerRegex) {
+                Write-Log ("[已跳过] {0} 硬规则（检测到外部同步托管标记）: {1}" -f $a.Name, $a.RulePath)
                 continue
             }
             Backup-IfExists -Path $a.RulePath
@@ -279,7 +357,7 @@ foreach ($a in $TargetAgents) {
     } else {
         $st = Upsert-RuleMarkerBlock -TargetPath $a.RulePath -CoreText $CoreRuleText
         if ($st -eq "SKIPPED_SYNC") {
-            Write-Log ("[已跳过] {0} 硬规则（由本地 sync.py 托管）: {1}" -f $a.Name, $a.RulePath)
+            Write-Log ("[已跳过] {0} 硬规则（检测到外部同步托管标记）: {1}" -f $a.Name, $a.RulePath)
         } else {
             $readBack = Read-Utf8Safe -Path $a.RulePath
             $ok = $readBack -match "BEGIN: engineering-habits-core"
@@ -288,7 +366,7 @@ foreach ($a in $TargetAgents) {
     }
 }
 
-# 6. 交互挑选或命令行指定的选装插件安装
+# 6. 交互挑选或命令行指定的选装插件安装（仅在存在 Antigravity 或显式指定时执行）
 $ChosenIds = New-Object System.Collections.Generic.List[string]
 foreach ($pidArg in $Plugins) {
     foreach ($seg in ($pidArg -split ",")) {
@@ -297,7 +375,7 @@ foreach ($pidArg in $Plugins) {
     }
 }
 
-if ($Interactive) {
+if ($Interactive -and $ShouldInstallAntigravityPlugin) {
     Write-Log ""
     Write-Log "=== 可选装插件交互选择 ==="
     $gitOpts = @($Catalog.optionalPlugins | Where-Object { $_.installKind -eq "git-plugin" })
@@ -345,12 +423,14 @@ if ($ChosenIds.Count -gt 0) {
 
 # 7. 收尾提示后续选装面板入口
 Write-Log ""
-Write-Log "=== 安装完成，后续选装插件入口 ==="
-Write-Log "  1) Antigravity 内置弹窗：打开右侧栏 '+' -> '插件选装'，或在对话输入「打开插件选装管理面板」"
-Write-Log ("  2) 通用/中国 Agent 离线页：{0}" -f (Join-Path $RepoRoot "plugins-portal\index.html"))
-Write-Log "  3) 终端命令行安装选装：python scripts\open_plugin_selector.py --cli"
+Write-Log "=== 安装完成 ==="
+if ($ShouldInstallAntigravityPlugin) {
+    Write-Log "  1) Antigravity 内置面板：打开右侧栏 '+' -> '插件选装'，或在对话输入「打开插件选装管理面板」"
+}
+Write-Log ("  - 通用离线选装页：{0}" -f (Join-Path $RepoRoot "plugins-portal\index.html"))
+Write-Log "  - 终端命令行选装：python scripts\open_plugin_selector.py --cli"
 if (Test-Path -LiteralPath $BackupRoot) {
-    Write-Log ("  4) 已修改文件的自动备份位置：{0}" -f $BackupRoot)
+    Write-Log ("  - 自动备份位置：{0}" -f $BackupRoot)
 }
 
 if ($OpenPortal) {

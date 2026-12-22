@@ -376,7 +376,7 @@ function renderAll() {
   if (state.detectedAgents.length) {
     $('agentsDetected').textContent = '已探测到的本机 Agent 配置：' + state.detectedAgents.join('、');
   } else {
-    $('agentsDetected').textContent = '涵盖：Antigravity / Codex / Claude Code / OpenCode / Kimi / DSH / Qoder / WorkBuddy / 豆包 / MiniMax / ZCode / Trae';
+    $('agentsDetected').textContent = '离线模式不探测本地目录；可编辑仓库根目录 agents-map.json 自定义探测规则，或使用安装脚本 --dry-run 预览。';
   }
 
   renderCore();

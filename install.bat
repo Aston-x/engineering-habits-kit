@@ -32,6 +32,8 @@ if /i "%ARG%"=="-Help" set "IS_HELP=1"
 if /i "%ARG%"=="--no-elevate" goto next_arg
 if /i "%ARG%"=="-NoElevate" goto next_arg
 
+if /i "%ARG%"=="--dry-run" set "NORM_ARG=-DryRun"
+if /i "%ARG%"=="-DryRun" set "NORM_ARG=-DryRun"
 if /i "%ARG%"=="--mirror" set "NORM_ARG=-Mirror"
 if /i "%ARG%"=="--agents" set "NORM_ARG=-Agents"
 if /i "%ARG%"=="--plugins" set "NORM_ARG=-Plugins"

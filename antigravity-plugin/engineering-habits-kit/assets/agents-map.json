@@ -1,0 +1,127 @@
+{
+  "_comment": "通用 AI Agent 探测与规则适配清单（可自行增删）。自动探测要求至少命中一个 probePaths 标志文件/子目录、probeCmds 可执行命令，或 probeNonEmptyDir 非空目录；单纯空目录不会误判。",
+  "agents": [
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "probePaths": [".gemini/antigravity", ".gemini/config/plugins", ".gemini/GEMINI.md"],
+      "probeCmds": ["agy"],
+      "probeNonEmptyDir": "",
+      "ruleKind": "marker",
+      "rulePath": ".gemini/GEMINI.md",
+      "skillDir": ".gemini/config/skills"
+    },
+    {
+      "id": "claude-code",
+      "name": "Claude Code",
+      "probePaths": [".claude/CLAUDE.md", ".claude/settings.json"],
+      "probeCmds": ["claude"],
+      "probeNonEmptyDir": "",
+      "ruleKind": "marker",
+      "rulePath": ".claude/CLAUDE.md",
+      "skillDir": ".claude/skills"
+    },
+    {
+      "id": "codex",
+      "name": "Codex",
+      "probePaths": [".codex/config.toml", ".codex/AGENTS.md"],
+      "probeCmds": ["codex"],
+      "probeNonEmptyDir": "",
+      "ruleKind": "marker",
+      "rulePath": ".codex/AGENTS.md",
+      "skillDir": ".codex/skills"
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "probePaths": [".config/opencode/opencode.json", ".config/opencode/opencode.jsonc", ".config/opencode/AGENTS.md"],
+      "probeCmds": ["opencode"],
+      "probeNonEmptyDir": "",
+      "ruleKind": "marker",
+      "rulePath": ".config/opencode/AGENTS.md",
+      "skillDir": ".config/opencode/skills"
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi Code",
+      "probePaths": [".kimi-code/config.toml", ".kimi-code/AGENTS.md"],
+      "probeCmds": ["kimi"],
+      "probeNonEmptyDir": "",
+      "ruleKind": "marker",
+      "rulePath": ".kimi-code/AGENTS.md",
+      "skillDir": ".kimi-code/skills"
+    },
+    {
+      "id": "dsh",
+      "name": "DeepSeek Harness",
+      "envHome": "DSH_HOME",
+      "defaultHome": ".dsh",
+      "probePaths": ["AGENTS.md", "settings.json", "dsh-runtimes"],
+      "probeCmds": ["dsh"],
+      "probeNonEmptyDir": "",
+      "ruleKind": "marker",
+      "rulePath": "AGENTS.md",
+      "skillDir": "skills"
+    },
+    {
+      "id": "qoder",
+      "name": "Qoder CN",
+      "probePaths": [".qoder-cn/rules", ".qoder-cn/settings.json", ".qoder-cn/config.json"],
+      "probeCmds": ["qoder"],
+      "probeNonEmptyDir": ".qoder-cn",
+      "ruleKind": "standalone",
+      "rulePath": ".qoder-cn/rules/00-engineering-habits.md",
+      "skillDir": ".qoder-cn/skills"
+    },
+    {
+      "id": "workbuddy",
+      "name": "WorkBuddy",
+      "probePaths": [".workbuddy/settings.json", ".workbuddy/rules", ".workbuddy/skills"],
+      "probeCmds": [],
+      "probeNonEmptyDir": ".workbuddy",
+      "ruleKind": "standalone",
+      "rulePath": ".workbuddy/rules/00-engineering-habits.md",
+      "skillDir": ".workbuddy/skills"
+    },
+    {
+      "id": "doubao",
+      "name": "豆包电脑版",
+      "probePaths": ["Doubao/AGENTS.md", "Doubao/skills"],
+      "probeCmds": [],
+      "probeNonEmptyDir": "Doubao",
+      "ruleKind": "marker",
+      "rulePath": "Doubao/AGENTS.md",
+      "skillDir": "Doubao/skills"
+    },
+    {
+      "id": "minimax",
+      "name": "MiniMax Code",
+      "probePaths": [".minimax/AGENTS.md", ".minimax/settings.json", ".minimax/config.json"],
+      "probeCmds": [],
+      "probeNonEmptyDir": ".minimax",
+      "ruleKind": "marker",
+      "rulePath": ".minimax/AGENTS.md",
+      "skillDir": ".minimax/skills"
+    },
+    {
+      "id": "zcode",
+      "name": "ZCode",
+      "probePaths": [".zcode/AGENTS.md", ".zcode/settings.json", ".zcode/config.json"],
+      "probeCmds": ["zcode"],
+      "probeNonEmptyDir": ".zcode",
+      "ruleKind": "marker",
+      "rulePath": ".zcode/AGENTS.md",
+      "skillDir": ".zcode/skills"
+    },
+    {
+      "id": "trae",
+      "name": "Trae / Trae CN",
+      "probePaths": [".trae-cn/rules", ".trae-cn/settings.json", ".trae-cn/config.json"],
+      "probeCmds": ["trae"],
+      "probeNonEmptyDir": ".trae-cn",
+      "ruleKind": "standalone",
+      "rulePath": ".trae-cn/rules/00-engineering-habits.md",
+      "skillDir": ".trae-cn/skills"
+    }
+  ]
+}

@@ -64,6 +64,12 @@ def sync_skills_to_plugin():
         os.makedirs(os.path.dirname(cat_dst), exist_ok=True)
         shutil.copy2(cat_src, cat_dst)
 
+    agents_src = os.path.join(ROOT, "agents-map.json")
+    agents_dst = os.path.join(PLUGIN_DIR, "assets", "agents-map.json")
+    if os.path.isfile(agents_src):
+        os.makedirs(os.path.dirname(agents_dst), exist_ok=True)
+        shutil.copy2(agents_src, agents_dst)
+
     print(f"   已同步 {len(names)} 个技能及 MCP/Catalog 资产: {', '.join(names)}")
     return names
 
@@ -153,6 +159,7 @@ def validate_plugin():
         os.path.join("mcp", "server.mjs"),
         os.path.join("assets", "plugins-panel.html"),
         os.path.join("assets", "plugins-catalog.json"),
+        os.path.join("assets", "agents-map.json"),
     ):
         req_p = os.path.join(PLUGIN_DIR, rel_req)
         if not os.path.isfile(req_p) or os.path.getsize(req_p) == 0:
@@ -165,6 +172,7 @@ def validate_plugin():
         "install.sh",
         ".gitattributes",
         "plugins-catalog.json",
+        "agents-map.json",
         os.path.join("plugins-portal", "index.html"),
         os.path.join("docs", "china-agents-commands.md"),
     ):

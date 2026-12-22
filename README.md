@@ -14,7 +14,7 @@
   - `runtime-evidence-debugging`：按运行状态与命令输出排障、对照组校验
   - `windows-agent-pitfalls`：Windows 编码（BOM/CRLF/LF）、别名与文件路径常见坑，附文本检查脚本
   - `safe-engineering-verification`：修改校验、白名单边界、最小改动与临时文件清理约定
-- **Antigravity 插件与安装脚本**（`install.bat` / `install.ps1` / `install.sh`）：部署常驻规则、4 个 Skill 与选装插件面板，适配主流国内外 AI Agent 路径与 `gh-proxy.com` / `ghproxy.net` 拉取加速。
+- **Antigravity 插件与安装脚本**（`install.bat` / `install.ps1` / `install.sh` + `agents-map.json`）：按标志文件/命令/非空目录严格探测已装 Agent（支持 `--dry-run` 预览，未装 Antigravity 不创建 `.gemini/`），支持 `gh-proxy.com` / `ghproxy.net` 拉取加速。
 
 ## 拉取与安装
 
