@@ -1,8 +1,8 @@
 {
   "name": "engineering-habits-kit",
   "displayName": "工程纪律与排障技能套件",
-  "version": "1.1.0",
-  "description": "常驻工程纪律、症状速查、前端/视频生图/提示词规则、Windows 脚本检查、安全校验、多工具规则同步与选装插件面板。",
+  "version": "1.2.0",
+  "description": "AI Agent 规则体系骨干（跨工具同步、核心红线注入、体检审计、症状索引模板）与基础工程纪律插件。",
   "author": {
     "name": "Aston-x"
   },

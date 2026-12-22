@@ -1,6 +1,6 @@
 # 核心工程工作纪律（常驻底线）
 
-本规则由 `engineering-habits-kit` 插件注入，用于约束每轮开发与排查动作底线；专项细则封装在同名插件附带的 7 个按需技能中。
+本规则由 `engineering-habits-kit` 插件注入，用于约束每轮开发与排查动作底线；规则体系骨干与专项方法论封装在附带的 4 个基础技能中。
 
 ## 1. 读写、安全守卫与变更铁律
 
@@ -29,14 +29,11 @@
 - 首行给结论/命令/路径；禁寒暄、客套收尾与空洞排比；数字/单位/否定词/命令/路径/报错原文一字不改。
 - 诊断按 `P0 / P1 / P2` 排序并附可逆步骤；教程问答只给步骤不代做。
 
-## 5. 被动症状触发与专项按需技能路由
+## 5. 被动症状触发与技能路由
 
-- **报错/异常先查症状索引**：遇到报错原文、编码乱码、代理异常、`execution_error`、`No module named`、`ParserError` 或反直觉现象，先查 `runtime-evidence-debugging` 的 `references/symptom-quick-index.md`。
-- **`frontend-design-rules`**（前端必读）：网页、组件、样式、WebUI、图表/信息图、单文件 HTML 工具。
-- **`video-image-craft`**（视频/生图必读）：文生图/图生图、海报封面、代码化动效视频、AI 视频提示词与音乐 MV。
-- **`prompt-optimization-rules`**：润色 prompt、编写 system prompt/规则/`SKILL.md`、A/B 对比改写、营销文案与第三方配置静态审查。
-- **`runtime-evidence-debugging`**：服务异常、网络/代理/DPI 排障、零窗口取证、SPA 抓包、对照组核验与症状速查表。
+- **报错/异常先查症状索引**：遇到报错原文、编码乱码、代理异常或反直觉现象，先搜索 `SYMPTOM-INDEX.md`（骨架模板见 `cross-agent-rules-sync/resources/SYMPTOM-INDEX.md`）。
+- **`cross-agent-rules-sync`**：跨工具规则单一源、核心红线注入、受控区块同步、备份轮转、健康体检、死引用审计与脱敏分发。
+- **`runtime-evidence-debugging`**：服务异常、网络/代理/DPI 排障、零窗口取证、SPA 抓包与对照组核验。
 - **`windows-agent-pitfalls`**：Windows 脚本编码、别名/管道、提权/ACL/常驻进程、Junction/venv 与 SQLite WAL。
-- **`safe-engineering-verification`**：隔离校验、白名单防绕过、清理三层检查、最小改动与多代理防覆盖。
-- **`cross-agent-rules-sync`**：跨工具规则单一源、核心红线注入、被动症状索引、死引用审计与脱敏分发。
+- **`safe-engineering-verification`**：隔离校验、危险操作守卫、白名单防绕过、清理三层检查、最小改动与多代理防覆盖。
 - **内置插件选装面板**：用户想查看或安装更多选装插件（如 `agy-fast`、`usage-monitor`、Marketplace 官方插件或中国 Agent 终端安装命令）时，调用 MCP 工具 `open_plugin_manager`。

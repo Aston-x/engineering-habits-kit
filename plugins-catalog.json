@@ -1,5 +1,5 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "repositoryPlaceholder": "https://github.com/Aston-x/engineering-habits-kit",
   "mirrors": [
     {
@@ -21,7 +21,7 @@
   "corePlugin": {
     "id": "engineering-habits-kit",
     "name": "工程纪律与排障技能套件（本体必装）",
-    "description": "随仓库默认安装：常驻基础规则、7 个按需 Skill（含前端、视频生图、提示词与症状速查）与选装插件管理面板。",
+    "description": "随仓库默认安装：常驻规则底线、规则体系骨干工具链与选装插件面板（共 4 个基础 Skill）。",
     "required": true,
     "targets": ["antigravity", "claude-code", "codex", "opencode", "kimi", "dsh", "qoder", "workbuddy", "doubao", "minimax", "zcode", "trae"]
   },

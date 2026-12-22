@@ -37,14 +37,12 @@
 - **动作前置与去 AI 味**：首行给结论/命令/路径；禁寒暄、客套收尾、假对比与硬凑排比；多步用编号单动作列表；数字、单位、否定词、命令、路径与报错原文一字不改。
 - 诊断按 `P0 / P1 / P2` 排序并附可逆步骤；教程问答只给步骤不代做。
 
-## 5. 被动症状触发与专项技能路由
+## 5. 被动症状触发与技能路由
 
-- **报错/异常先查症状索引**：遇到报错原文、编码乱码、代理异常、`execution_error`、`No module named`、`ParserError` 或反直觉现象，先查 `runtime-evidence-debugging` 的 `references/symptom-quick-index.md`。
-- **专项按需技能**（前端、视频/生图任务动手前必读对应技能）：
-  - `frontend-design-rules`：任何前端设计/编写/修改/重构、图表与信息图、单文件 HTML 工具。
-  - `video-image-craft`：任何生图、海报封面、代码化动效视频（HyperFrames/Remotion/AE）、AI 视频提示词与音乐 MV。
-  - `prompt-optimization-rules`：润色 prompt、编写 system prompt/规则/`SKILL.md`、A/B 对比改写、营销文案与第三方配置静态审查。
-  - `runtime-evidence-debugging`：服务异常、网络/代理/DPI 排障、零窗口取证、SPA 抓包、对照组核验与症状速查表。
+- **报错/异常先查症状索引**：遇到报错原文、编码乱码、代理异常或反直觉现象，先搜索自己的 `SYMPTOM-INDEX.md`（骨架模板见 `cross-agent-rules-sync/resources/SYMPTOM-INDEX.md`）。
+- **专项文档按需挂载**：领域规范（前端、媒体、提示词等）建议拆为独立文档并在 `00-INDEX.md` 配置按需触发，不堆进常驻规则。
+- **内置 4 个骨干 Skill**：
+  - `cross-agent-rules-sync`：搭建跨工具规则单一源、核心红线注入、受控区块同步、症状索引、死引用审计、健康体检与脱敏分发。
+  - `runtime-evidence-debugging`：服务异常、网络/代理/DPI 排障、零窗口取证、SPA 抓包与对照组核验。
   - `windows-agent-pitfalls`：Windows 脚本编码、别名/管道陷阱、提权/ACL/常驻进程、Junction/venv 与 SQLite WAL。
-  - `safe-engineering-verification`：隔离验证、白名单防绕过、清理三层检查、最小改动与多代理写入防覆盖。
-  - `cross-agent-rules-sync`：搭建跨工具规则单一源、核心红线注入、被动症状索引、死引用审计与脱敏分发。
+  - `safe-engineering-verification`：隔离校验、危险操作守卫、白名单防绕过、清理三层检查、最小改动与多代理写入防覆盖。

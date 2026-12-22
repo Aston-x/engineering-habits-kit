@@ -19,7 +19,7 @@ SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS_SRC = os.path.join(SKILL_DIR, "scripts")
 RESOURCES_SRC = os.path.join(SKILL_DIR, "resources")
 
-TOOL_SCRIPTS = ("sync.py", "audit_refs.py", "livefacts.py", "distill_check.py")
+TOOL_SCRIPTS = ("sync.py", "audit_refs.py", "health_check.py", "livefacts.py", "distill_check.py")
 
 
 def copy_if_needed(src, dst, force=False):
@@ -61,7 +61,8 @@ def main():
     print("下一步：")
     print(f"  1) 复制 {os.path.join(dest, 'config.example.json')} 为 config.json 并填入本机路径；")
     print(f"  2) 复制 {os.path.join(dest, '设备画像模板.md')} 为 设备画像.md 并填入本机硬件与端口；")
-    print(f"  3) 运行 python \"{os.path.join(dest, 'sync.py')}\" --check 验证配置。")
+    print(f"  3) 运行 python \"{os.path.join(dest, 'sync.py')}\" --check 验证配置；")
+    print(f"  4) 运行 python \"{os.path.join(dest, 'health_check.py')}\" 检查编码、红线漂移与症状锚点。")
     return 0
 
 
