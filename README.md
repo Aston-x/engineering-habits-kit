@@ -4,13 +4,16 @@
 
 ## 包含内容
 
-- **常驻基础规则**（`standalone-rules/AGENTS.core.md`）：先读后写、改后回读、禁止擅自提交历史或执行高危删除。
-- **4 个按需 Skill**（`skills/`）：
-  - `runtime-evidence-debugging`：按运行状态与命令输出排查报错、网络和进程问题
-  - `windows-agent-pitfalls`：Windows 编码（BOM/CRLF/LF）、命令行别名与文件路径常见坑处理，附文本检查脚本
-  - `safe-engineering-verification`：修改校验、白名单边界检查与临时文件清理约定
-  - `cross-agent-rules-sync`：多 AI 工具共享单一规则目录的同步脚本模板（按需使用）
-- **Antigravity 插件**（`antigravity-plugin/engineering-habits-kit`）：随安装脚本默认部署，包含上述规则、Skill 及选装插件管理面板。
+- **常驻基础规则**（`standalone-rules/AGENTS.core.md`）：先读后写、改后回读、危险操作前守卫清单、最小改动、新鲜验证与 3 次失败熔断、去套话输出、报错先查症状索引。
+- **7 个按需 Skill**（`skills/`）：
+  - `frontend-design-rules`：前端场景风格路由、去模板化、动效/对比度、图表与信息图设计、单文件 HTML 工具规则
+  - `video-image-craft`：生图五段式/JSON 结构化与放大选型、代码化动效视频矢量转场、AI 视频镜头词序与音乐 MV 流程骨架
+  - `prompt-optimization-rules`：用户 prompt 润色、system prompt 结构、Agent 文档分层、静态配置安全审查、A/B 对比与营销文案改稿
+  - `runtime-evidence-debugging`：按运行状态与命令输出排查报错、网络和进程问题，附高频症状速查表
+  - `windows-agent-pitfalls`：Windows 编码（BOM/CRLF/LF）、命令行别名、文件路径与进程常见坑处理，附文本检查脚本
+  - `safe-engineering-verification`：修改校验、危险操作守卫、最小改动、白名单边界检查与临时文件清理约定
+  - `cross-agent-rules-sync`：多 AI 工具共享单一规则目录、核心红线块注入与症状索引的同步脚本模板（按需使用）
+- **Antigravity 插件**（`antigravity-plugin/engineering-habits-kit`）：随安装脚本默认部署，包含上述规则、全部 7 个 Skill 及选装插件管理面板。
 - **安装脚本**（`install.bat` / `install.ps1` / `install.sh`）：写入基础规则与全部 Skill，适配主流国内外 AI Agent 配置路径，支持 `gh-proxy.com` / `ghproxy.net` 拉取加速；其余第三方插件可后续选装。
 
 ## 拉取与安装

@@ -3,7 +3,7 @@
     工程纪律与排障技能套件 —— Windows 自动静默安装器
 .DESCRIPTION
     默认采用静默模式：自动探测已安装的国内外 AI Agent，安全备份后写入常驻硬规则（保留用户原有配置），
-    安装必装本体插件（含内置插件选装管理弹窗）与全部 4 个核心 Skill，并支持选装开源插件。
+    安装必装本体插件（含内置插件选装管理面板）与全部 Skill，并支持选装开源插件。
 #>
 [CmdletBinding()]
 param(
@@ -217,7 +217,7 @@ if ($ExpandedAgents -contains "all") {
     }
 }
 
-# 3. 必装步骤 A：安装全部 4 个标准 Skill 到通用目录 ~/.agents/skills 及各已探测 Agent
+# 3. 必装步骤 A：安装全部标准 Skill 到通用目录 ~/.agents/skills 及各已探测 Agent
 $SkillDirs = New-Object System.Collections.Generic.List[string]
 $CommonSkillsDir = Join-Path $TargetHome ".agents\skills"
 $SkillDirs.Add($CommonSkillsDir) | Out-Null

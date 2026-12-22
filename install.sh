@@ -183,7 +183,7 @@ else
   done
 fi
 
-# 1. 部署全量 4 个 Skill
+# 1. 部署全量 Skill
 SKILL_TARGETS=("$TARGET_HOME/.agents/skills")
 for row in "${SELECTED_ROWS[@]}"; do
   IFS='|' read -r aid aname adetect akind arule askill <<< "$row"

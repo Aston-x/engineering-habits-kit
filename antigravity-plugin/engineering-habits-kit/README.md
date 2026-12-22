@@ -1,6 +1,6 @@
 # engineering-habits-kit (Antigravity Plugin)
 
-包含常驻工作纪律规则、4 个按需 Skill 与选装插件面板。
+包含常驻工作纪律规则、7 个按需 Skill（含前端、视频生图、提示词与高频症状速查）与选装插件面板。
 
 ## 安装
 

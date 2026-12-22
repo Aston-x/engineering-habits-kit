@@ -17,7 +17,7 @@ Windows 下自动化代理最常发生「静默失败却返回退出码 0」或�
 
 ### 1. Shell、脚本编码与文本安全改写
 - **PowerShell 5.1 别名与管道吞输出**：
-  - `curl` 是 `Invoke-WebRequest` 的别名，`python` 有时受应用别名或 PATH 顺位误导，脚本内一律显式写 `curl.exe` 与 `python.exe`（或目标解释器全路径）。
+  - `curl` 是 `Invoke-WebRequest` 的别名，`python` 有时受应用别名或 PATH 顺位误导，脚本内一律显式写 `curl.exe` 与 `python.exe`（或目标解释器全路径）。新版 Windows 11 已移除 `wmic.exe`，统一换用 `Get-CimInstance Win32_Process`。
   - 管道接 `Select-Object`（如 `Select-Object Name`、`-Skip N -First M`）可能整段丢输出或触发尾缓冲，改用 `ForEach-Object` 格式化或数组下标切片。
   - **超过三行的 Python 禁止塞进 `python -c`**（PowerShell 会误解析 f-string 花括号与冒号），一律落盘 `.py` 文件执行。
 - **`.bat` / `.cmd` 与 `.ps1` 编码铁律**：

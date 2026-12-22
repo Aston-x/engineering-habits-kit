@@ -42,5 +42,6 @@ description: >-
 
 ## 深入参考资料
 
+- 高频报错/异常被动速查表（遇到报错先查）：[高频症状速查索引](./references/symptom-quick-index.md)
 - 网络四态判定、代理探针、DPI/MITM 排查与浏览器抓包对照详见：[网络与浏览器诊断手册](./references/network-and-browser-diagnostics.md)
 - 进程三源判活、零窗口线程栈取证、WOW64 陷阱与事件日志陷阱详见：[进程与服务取证手册](./references/process-and-service-forensics.md)
