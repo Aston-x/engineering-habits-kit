@@ -216,13 +216,15 @@ def audit(sources=None, quiet=False):
                 if nxt == "<":
                     skipped += 1
                     continue
-                if re.match(r"^%[A-Za-z_]+%", full):
-                    skipped += 1
-                    continue
                 cand = _trim_path(full) or _trim_path(tok)
                 if len(cand) < 4:
                     skipped += 1
                     continue
+                if re.match(r"^%[A-Za-z_]+%", cand):
+                    expanded_cand = _expand(cand)
+                    if "%" in expanded_cand or "..." in cand:
+                        skipped += 1
+                        continue
                 if any(cand.startswith(x) for x in _IGNORE):
                     skipped += 1
                     continue

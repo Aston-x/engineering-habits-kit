@@ -180,6 +180,50 @@ def validate_plugin():
         if not os.path.isfile(rp) or os.path.getsize(rp) == 0:
             errors.append(f"仓库缺少必要文件或文件为空: {repo_req}")
 
+    # 校验 plugin.json 与 plugins-catalog.json 版本号一致性及离线页内嵌目录一致性
+    cat_path = os.path.join(ROOT, "plugins-catalog.json")
+    if os.path.isfile(cat_path):
+        cat_raw = open(cat_path, "r", encoding="utf-8").read().strip()
+        cat_data = json.loads(cat_raw)
+        if str(cat_data.get("version", "")) != str(data.get("version", "")):
+            errors.append(
+                f"版本号不一致: plugin.json={data.get('version')} vs plugins-catalog.json={cat_data.get('version')}"
+            )
+        portal_path = os.path.join(ROOT, "plugins-portal", "index.html")
+        if os.path.isfile(portal_path):
+            portal_txt = open(portal_path, "r", encoding="utf-8").read()
+            if cat_raw not in portal_txt:
+                errors.append("plugins-portal/index.html 内嵌 catalog 与 plugins-catalog.json 不一致，请重跑 mcp/build_ui.py")
+
+    # 校验 install.bat / install.ps1 / install.sh 编码、换行与 Git 可执行位
+    bat_p = os.path.join(ROOT, "install.bat")
+    if os.path.isfile(bat_p):
+        braw = open(bat_p, "rb").read()
+        if braw.startswith(b"\xef\xbb\xbf"):
+            errors.append("install.bat 不应包含 UTF-8 BOM")
+        if b"\n" in braw.replace(b"\r\n", b""):
+            errors.append("install.bat 存在裸 LF 换行（必须纯 CRLF）")
+    ps1_p = os.path.join(ROOT, "install.ps1")
+    if os.path.isfile(ps1_p):
+        praw = open(ps1_p, "rb").read()
+        if not praw.startswith(b"\xef\xbb\xbf"):
+            errors.append("install.ps1 缺少 UTF-8 BOM（PS 5.1 兼容性要求）")
+        if b"\n" in praw.replace(b"\r\n", b""):
+            errors.append("install.ps1 存在裸 LF 换行（必须纯 CRLF）")
+    sh_p = os.path.join(ROOT, "install.sh")
+    if os.path.isfile(sh_p):
+        sraw = open(sh_p, "rb").read()
+        if sraw.startswith(b"\xef\xbb\xbf"):
+            errors.append("install.sh 不应包含 UTF-8 BOM")
+        if b"\r\n" in sraw:
+            errors.append("install.sh 包含 CRLF（必须纯 LF）")
+        gm = subprocess.run(
+            ["git", "-C", ROOT, "ls-files", "-s", "install.sh"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if gm.returncode == 0 and gm.stdout.strip() and not gm.stdout.strip().startswith("100755"):
+            errors.append(f"install.sh Git 索引缺少可执行位 100755: {gm.stdout.strip()}")
+
     for html_rel in (
         os.path.join(PLUGIN_DIR, "assets", "plugins-panel.html"),
         os.path.join(ROOT, "plugins-portal", "index.html"),

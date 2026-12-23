@@ -8,6 +8,7 @@ AGENTS="auto"
 HOME_OVERRIDE=""
 OPEN_PORTAL=0
 DRY_RUN=0
+HAD_FAILURE=0
 
 usage() {
   cat <<'EOF'
@@ -17,7 +18,7 @@ usage() {
 常用参数：
   --dry-run                              仅预览探测结果与拟写入路径，不修改文件
   --mirror direct|gh-proxy|ghproxy-net   拉取选装插件路线（默认 direct）
-  --plugins id1,id2                      额外安装选装开源插件
+  --plugins id1,id2                      额外安装选装开源插件（仅命中 Antigravity 时写入 .gemini）
   --agents auto|all|antigravity,doubao   指定目标 Agent（默认 auto，规则见 agents-map.json）
   --home <路径>                          覆盖默认目标用户主目录
   --open-portal                          安装完成后尝试打开离线插件选装页
@@ -25,29 +26,44 @@ usage() {
 EOF
 }
 
+require_value() {
+  local opt="$1"
+  local remaining="$2"
+  if [ "$remaining" -lt 2 ]; then
+    echo "[错误] 参数 $opt 缺少取值。" >&2
+    exit 2
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
-    --mirror) MIRROR="${2:-direct}"; shift 2 ;;
-    --plugins) PLUGINS="${2:-}"; shift 2 ;;
-    --agents) AGENTS="${2:-auto}"; shift 2 ;;
-    --home) HOME_OVERRIDE="${2:-}"; shift 2 ;;
+    --mirror) require_value "$1" "$#"; MIRROR="$2"; shift 2 ;;
+    --plugins) require_value "$1" "$#"; PLUGINS="$2"; shift 2 ;;
+    --agents) require_value "$1" "$#"; AGENTS="$2"; shift 2 ;;
+    --home) require_value "$1" "$#"; HOME_OVERRIDE="$2"; shift 2 ;;
     --open-portal) OPEN_PORTAL=1; shift ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "[警告] 忽略未知参数: $1"; shift ;;
+    *) echo "[错误] 无法识别的参数: $1（使用 --help 查看用法）" >&2; exit 2 ;;
   esac
 done
+
+case "$MIRROR" in
+  direct|gh-proxy|ghproxy-net) ;;
+  *) echo "[错误] 不支持的 --mirror 取值: $MIRROR（可选: direct|gh-proxy|ghproxy-net）" >&2; exit 2 ;;
+esac
 
 TARGET_HOME="${HOME_OVERRIDE:-$HOME}"
 TS="$(date +%Y%m%d-%H%M%S)"
 BACKUP_ROOT="$TARGET_HOME/.ai-habits-kit/backup/$TS"
 CORE_RULE_FILE="$REPO_ROOT/standalone-rules/AGENTS.core.md"
 AGENTS_MAP_FILE="$REPO_ROOT/agents-map.json"
+CATALOG_FILE="$REPO_ROOT/plugins-catalog.json"
 PLUGIN_SRC="$REPO_ROOT/antigravity-plugin/engineering-habits-kit"
 SKILLS_SRC="$REPO_ROOT/skills"
 MANAGED_MARKER_RE='CORE-RULES-SYNC-BEGIN|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护'
 
-if [ ! -f "$CORE_RULE_FILE" ] || [ ! -f "$AGENTS_MAP_FILE" ] || [ ! -d "$PLUGIN_SRC" ]; then
+if [ ! -f "$CORE_RULE_FILE" ] || [ ! -f "$AGENTS_MAP_FILE" ] || [ ! -d "$PLUGIN_SRC" ] || [ ! -f "$CATALOG_FILE" ]; then
   echo "[错误] 仓库文件不完整，请在仓库根目录执行本脚本。" >&2
   exit 1
 fi
@@ -59,6 +75,8 @@ for cand in python3 python; do
     break
   fi
 done
+PY_LABEL="${PY_BIN:+$(basename "$PY_BIN")}"
+PY_LABEL="${PY_LABEL:-python3}"
 
 echo "=== 工程纪律与排障技能套件安装报告 ==="
 echo "模式: $([ "$DRY_RUN" -eq 1 ] && echo 'DryRun 只读预览' || echo '执行安装') | 目标主目录: $TARGET_HOME"
@@ -87,6 +105,12 @@ def detect_reason(d, base):
     for rp in d.get("probePaths") or []:
         full = os.path.join(base, rp)
         if os.path.exists(full):
+            if os.path.isdir(full):
+                try:
+                    if not any(os.scandir(full)):
+                        continue
+                except OSError:
+                    continue
             return f"标志路径: {full}"
     if not home_override:
         for cmd in d.get("probeCmds") or []:
@@ -111,10 +135,10 @@ for d in data.get("agents") or []:
     skill_p = os.path.join(base, d["skillDir"])
     reason = detect_reason(d, base)
     if "all" in want or aid in want:
-        why = reason or "用户显式指定"
-        print(f"{aid}|{d['name']}|{d['ruleKind']}|{rule_p}|{skill_p}|{why}")
+        why = (reason or "用户显式指定").replace("\t", " ")
+        print(f"{aid}\t{d['name']}\t{d['ruleKind']}\t{rule_p}\t{skill_p}\t{why}")
     elif "auto" in want and reason:
-        print(f"{aid}|{d['name']}|{d['ruleKind']}|{rule_p}|{skill_p}|{reason}")
+        print(f"{aid}\t{d['name']}\t{d['ruleKind']}\t{rule_p}\t{skill_p}\t{reason.replace(chr(9), ' ')}")
 PYEOF
   )
 else
@@ -127,7 +151,7 @@ if [ ${#SELECTED_ROWS[@]} -eq 0 ]; then
   echo "  未自动探测到满足标志条件的已安装 Agent；仅向通用目录 ~/.agents/skills/ 部署 Skill。"
 else
   for row in "${SELECTED_ROWS[@]}"; do
-    IFS='|' read -r aid aname akind arule askill areason <<< "$row"
+    IFS=$'\t' read -r aid aname akind arule askill areason <<< "$row"
     echo "  - $aid ($aname) [$areason]"
     [ "$aid" = "antigravity" ] && HAS_ANTIGRAVITY=1
   done
@@ -136,7 +160,7 @@ fi
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "[预览] 将同步通用技能目录: $TARGET_HOME/.agents/skills"
   for row in "${SELECTED_ROWS[@]}"; do
-    IFS='|' read -r aid aname akind arule askill areason <<< "$row"
+    IFS=$'\t' read -r aid aname akind arule askill areason <<< "$row"
     echo "[预览] $aid -> 规则: $arule | 技能: $askill"
   done
   if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
@@ -144,8 +168,22 @@ if [ "$DRY_RUN" -eq 1 ]; then
   else
     echo "[预览] 未命中 Antigravity，跳过创建 .gemini/config/plugins/"
   fi
+  [ -n "$PLUGINS" ] && echo "[预览] 选装插件参数: $PLUGINS（镜像: $MIRROR）"
   exit 0
 fi
+
+safe_remove_target() {
+  local target="$1"
+  if [ -z "$target" ] || [ "$target" = "/" ] || [ "$target" = "$TARGET_HOME" ]; then
+    echo "[错误] 拒绝移除异常目标路径: $target" >&2
+    exit 1
+  fi
+  if [ -L "$target" ]; then
+    rm -f "$target"
+  elif [ -e "$target" ]; then
+    rm -rf "$target"
+  fi
+}
 
 backup_file() {
   local src="$1"
@@ -204,7 +242,9 @@ PYEOF
       mv "$tmp" "$target"
     fi
     {
-      [ -s "$target" ] && printf "\n"
+      if [ -s "$target" ]; then
+        printf "\n\n"
+      fi
       printf "%s\n" "$begin_tag"
       cat "$core_file"
       printf "\n%s\n" "$end_tag"
@@ -228,7 +268,7 @@ write_standalone_rule() {
 # 1. 部署全量 Skill
 SKILL_TARGETS=("$TARGET_HOME/.agents/skills")
 for row in "${SELECTED_ROWS[@]}"; do
-  IFS='|' read -r aid aname akind arule askill areason <<< "$row"
+  IFS=$'\t' read -r aid aname akind arule askill areason <<< "$row"
   seen=0
   for s in "${SKILL_TARGETS[@]}"; do
     [ "$s" = "$askill" ] && seen=1
@@ -241,7 +281,7 @@ for sd in "${SKILL_TARGETS[@]}"; do
   cnt=0
   for sdir in "$SKILLS_SRC"/*/; do
     sname="$(basename "$sdir")"
-    rm -rf "$sd/$sname"
+    safe_remove_target "$sd/$sname"
     cp -R "${sdir%/}" "$sd/$sname"
     [ -f "$sd/$sname/SKILL.md" ] && cnt=$((cnt + 1))
   done
@@ -252,7 +292,7 @@ done
 if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
   PLUGIN_DST="$TARGET_HOME/.gemini/config/plugins/engineering-habits-kit"
   mkdir -p "$(dirname "$PLUGIN_DST")"
-  rm -rf "$PLUGIN_DST"
+  safe_remove_target "$PLUGIN_DST"
   cp -R "$PLUGIN_SRC" "$PLUGIN_DST"
 
   NODE_BIN="$(command -v node || true)"
@@ -283,6 +323,7 @@ EOF
     echo "[已确认] 本体必装插件: $PLUGIN_DST (Node=${NODE_BIN:-未检测到})"
   else
     echo "[已失败] 本体必装插件验证失败: $PLUGIN_DST"
+    HAD_FAILURE=1
   fi
 else
   echo "[已跳过] 未命中 Antigravity，跳过部署 .gemini/config/plugins/engineering-habits-kit"
@@ -290,7 +331,7 @@ fi
 
 # 3. 落地各 Agent 常驻规则
 for row in "${SELECTED_ROWS[@]}"; do
-  IFS='|' read -r aid aname akind arule askill areason <<< "$row"
+  IFS=$'\t' read -r aid aname akind arule askill areason <<< "$row"
   if [ "$akind" = "standalone" ]; then
     res="$(write_standalone_rule "$arule")"
   else
@@ -302,44 +343,90 @@ for row in "${SELECTED_ROWS[@]}"; do
     echo "[已确认] $aname 硬规则 ($res): $arule"
   else
     echo "[已失败] $aname 硬规则写入失败: $arule"
+    HAD_FAILURE=1
   fi
 done
 
-# 4. 可选插件拉取
-if [ -n "$PLUGINS" ]; then
-  MIRROR_PREFIX=""
-  case "$MIRROR" in
-    gh-proxy) MIRROR_PREFIX="https://gh-proxy.com/" ;;
-    ghproxy-net) MIRROR_PREFIX="https://ghproxy.net/" ;;
-  esac
-  PLUGINS_BASE="$TARGET_HOME/.gemini/config/plugins"
-  IFS=',' read -ra OPT_IDS <<< "$PLUGINS"
-  for pid in "${OPT_IDS[@]}"; do
-    repo=""
-    dir_name=""
-    case "$pid" in
-      agy-fast) repo="https://github.com/INK-Q/agy-fast.git"; dir_name="agy-fast" ;;
-      usage-monitor) repo="https://github.com/yuhuan-dev/antigravity-usage-monitor.git"; dir_name="usage-monitor" ;;
-      *) echo "[已跳过] $pid: 请在插件选装页面查看引导或使用 Marketplace 卡片安装"; continue ;;
+# 4. 可选插件拉取（从 plugins-catalog.json 单一源读取，且仅在命中 Antigravity 时写入 .gemini）
+resolve_plugin_spec() {
+  local want_id="$1"
+  if [ -n "$PY_BIN" ]; then
+    "$PY_BIN" - "$CATALOG_FILE" "$want_id" <<'PYEOF'
+import json, sys
+cat = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+wid = sys.argv[2]
+for p in cat.get("optionalPlugins") or []:
+    if p.get("id") == wid and p.get("installKind") == "git-plugin" and p.get("repoUrl") and p.get("pluginDirName"):
+        print(f"{p['pluginDirName']}\t{p['repoUrl']}")
+        break
+PYEOF
+  else
+    case "$want_id" in
+      agy-fast) printf "agy-fast\thttps://github.com/INK-Q/agy-fast.git\n" ;;
+      usage-monitor) printf "usage-monitor\thttps://github.com/yuhuan-dev/antigravity-usage-monitor.git\n" ;;
     esac
-    dst_opt="$PLUGINS_BASE/$dir_name"
-    if [ -d "$dst_opt/.git" ]; then
-      git -C "$dst_opt" pull --ff-only >/dev/null 2>&1 && echo "[已确认] 选装插件 $pid 已更新: $dst_opt" || echo "[已失败] 选装插件 $pid 更新失败"
-    elif [ ! -d "$dst_opt" ]; then
-      git -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone --filter=blob:none --single-branch "${MIRROR_PREFIX}${repo}" "$dst_opt" >/dev/null 2>&1 && echo "[已确认] 选装插件 $pid 已安装: $dst_opt" || echo "[已失败] 选装插件 $pid 拉取失败（可尝试 --mirror gh-proxy）"
-    else
-      echo "[已确认] 选装插件 $pid 已存在: $dst_opt"
-    fi
-  done
+  fi
+}
+
+if [ -n "$PLUGINS" ]; then
+  if [ "$HAS_ANTIGRAVITY" -ne 1 ]; then
+    echo "[已跳过] 未命中 Antigravity，跳过向 .gemini/config/plugins/ 安装选装插件（可用 --agents antigravity 显式启用）"
+  else
+    MIRROR_PREFIX=""
+    case "$MIRROR" in
+      gh-proxy) MIRROR_PREFIX="https://gh-proxy.com/" ;;
+      ghproxy-net) MIRROR_PREFIX="https://ghproxy.net/" ;;
+    esac
+    PLUGINS_BASE="$TARGET_HOME/.gemini/config/plugins"
+    mkdir -p "$PLUGINS_BASE"
+    IFS=',' read -ra OPT_IDS <<< "$PLUGINS"
+    for pid in "${OPT_IDS[@]}"; do
+      pid="$(echo "$pid" | tr -d '[:space:]')"
+      [ -z "$pid" ] && continue
+      spec_line="$(resolve_plugin_spec "$pid" || true)"
+      if [ -z "$spec_line" ]; then
+        echo "[已跳过] $pid: 请在插件选装页面查看引导或使用 Marketplace 卡片安装"
+        continue
+      fi
+      IFS=$'\t' read -r dir_name repo <<< "$spec_line"
+      dst_opt="$PLUGINS_BASE/$dir_name"
+      if [ -d "$dst_opt/.git" ]; then
+        if git -C "$dst_opt" pull --ff-only >/dev/null 2>&1; then
+          echo "[已确认] 选装插件 $pid 已更新: $dst_opt"
+        else
+          echo "[已失败] 选装插件 $pid 更新失败: $dst_opt"
+          HAD_FAILURE=1
+        fi
+      elif [ -d "$dst_opt" ]; then
+        if [ -f "$dst_opt/plugin.json" ]; then
+          echo "[已跳过] 选装插件 $pid: 目标已存在且含 plugin.json（保持不动）: $dst_opt"
+        else
+          echo "[已失败] 选装插件 $pid: 目标目录已存在但既非 Git 仓库也不含 plugin.json: $dst_opt"
+          HAD_FAILURE=1
+        fi
+      else
+        if git -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone --filter=blob:none --single-branch "${MIRROR_PREFIX}${repo}" "$dst_opt" >/dev/null 2>&1 && [ -f "$dst_opt/plugin.json" ]; then
+          echo "[已确认] 选装插件 $pid 已安装: $dst_opt"
+        else
+          echo "[已失败] 选装插件 $pid 拉取失败（可尝试 --mirror gh-proxy）"
+          HAD_FAILURE=1
+        fi
+      fi
+    done
+  fi
 fi
 
 echo ""
-echo "=== 安装完成 ==="
+if [ "$HAD_FAILURE" -ne 0 ]; then
+  echo "=== 安装完成（存在失败项，请检查上方 [已失败] 记录） ==="
+else
+  echo "=== 安装完成 ==="
+fi
 if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
   echo "  1) Antigravity 内置面板：打开右侧栏 '+' -> '插件选装'，或在对话输入「打开插件选装管理面板」"
 fi
 echo "  - 通用离线选装页：$REPO_ROOT/plugins-portal/index.html"
-echo "  - 终端命令行选装：python scripts/open_plugin_selector.py --cli"
+echo "  - 终端命令行选装：$PY_LABEL scripts/open_plugin_selector.py --cli"
 [ -d "$BACKUP_ROOT" ] && echo "  - 自动备份位置：$BACKUP_ROOT"
 
 if [ "$OPEN_PORTAL" -eq 1 ]; then
@@ -349,3 +436,5 @@ if [ "$OPEN_PORTAL" -eq 1 ]; then
     open "$REPO_ROOT/plugins-portal/index.html" >/dev/null 2>&1 || true
   fi
 fi
+
+exit "$HAD_FAILURE"

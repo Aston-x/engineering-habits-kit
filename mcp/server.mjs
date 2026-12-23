@@ -41,6 +41,7 @@ function getCatalog() {
   const candidates = [
     join(PLUGIN_ROOT, 'assets', 'plugins-catalog.json'),
     join(PLUGIN_ROOT, 'plugins-catalog.json'),
+    resolve(PLUGIN_ROOT, 'antigravity-plugin', 'engineering-habits-kit', 'assets', 'plugins-catalog.json'),
     resolve(PLUGIN_ROOT, '..', '..', 'plugins-catalog.json'),
   ];
   for (const p of candidates) {
@@ -77,7 +78,8 @@ function isCommandInPath(cmdName) {
   const pathEnv = process.env.PATH || '';
   const sep = process.platform === 'win32' ? ';' : ':';
   const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
-  for (const dir of pathEnv.split(sep)) {
+  for (const rawDir of pathEnv.split(sep)) {
+    const dir = rawDir.trim().replace(/^"|"$/g, '');
     if (!dir) continue;
     for (const ext of exts) {
       if (existsSync(join(dir, cmdName + ext))) return true;
@@ -90,6 +92,7 @@ function getAgentsMap() {
   const candidates = [
     join(PLUGIN_ROOT, 'assets', 'agents-map.json'),
     join(PLUGIN_ROOT, 'agents-map.json'),
+    resolve(PLUGIN_ROOT, 'antigravity-plugin', 'engineering-habits-kit', 'assets', 'agents-map.json'),
     resolve(PLUGIN_ROOT, '..', '..', 'agents-map.json'),
   ];
   for (const p of candidates) {
@@ -110,7 +113,16 @@ function detectAgents() {
     } else if (d.defaultHome) {
       base = join(home, d.defaultHome);
     }
-    let hit = (d.probePaths || []).some((rp) => existsSync(join(base, rp)));
+    let hit = (d.probePaths || []).some((rp) => {
+      const fp = join(base, rp);
+      if (!existsSync(fp)) return false;
+      try {
+        if (readdirSync(fp)) return true;
+      } catch {
+        return true; // 非目录文件存在即命中
+      }
+      return false;
+    });
     if (!hit && (d.probeCmds || []).some((c) => isCommandInPath(c))) {
       hit = true;
     }
@@ -140,6 +152,7 @@ function loadPanelHtml() {
   const candidates = [
     process.env.HABITS_PANEL_HTML || '',
     join(PLUGIN_ROOT, 'assets', 'plugins-panel.html'),
+    resolve(PLUGIN_ROOT, 'antigravity-plugin', 'engineering-habits-kit', 'assets', 'plugins-panel.html'),
     resolve(PLUGIN_ROOT, '..', '..', 'antigravity-plugin', 'engineering-habits-kit', 'assets', 'plugins-panel.html'),
   ].filter(Boolean);
 
@@ -154,7 +167,13 @@ function loadPanelHtml() {
 async function installGitPlugins(pluginIds, mirrorId = 'direct') {
   const catalog = getCatalog();
   const mirrors = catalog.mirrors || [];
-  const mirror = mirrors.find((m) => m.id === mirrorId) || { prefix: '' };
+  const mirror = mirrors.find((m) => m.id === mirrorId);
+  if (mirrorId && !mirror) {
+    const payload = getStatusPayload();
+    payload.results = (pluginIds || []).map((pid) => ({ id: String(pid), ok: false, message: `未知镜像路线: ${mirrorId}` }));
+    return payload;
+  }
+  const prefix = mirror ? (mirror.prefix || '') : '';
   const pluginsDir = getPluginsBaseDir();
   mkdirSync(pluginsDir, { recursive: true });
 
@@ -167,20 +186,28 @@ async function installGitPlugins(pluginIds, mirrorId = 'direct') {
     }
 
     const targetDir = join(pluginsDir, spec.pluginDirName);
-    const cloneUrl = (mirror.prefix || '') + spec.repoUrl;
+    const cloneUrl = prefix + spec.repoUrl;
     try {
       if (existsSync(join(targetDir, '.git'))) {
         await execFileAsync('git', ['-C', targetDir, 'pull', '--ff-only'], { timeout: 90000, windowsHide: true });
         results.push({ id: pid, ok: true, message: '已拉取更新' });
       } else if (existsSync(targetDir)) {
-        results.push({ id: pid, ok: true, message: '目标目录已存在（保持不动）' });
+        if (existsSync(join(targetDir, 'plugin.json'))) {
+          results.push({ id: pid, ok: true, message: '目标目录已存在且含 plugin.json（保持不动）' });
+        } else {
+          results.push({ id: pid, ok: false, message: '目标目录已存在但既非 Git 仓库也不含 plugin.json' });
+        }
       } else {
         await execFileAsync(
           'git',
           ['-c', 'http.sslBackend=openssl', '-c', 'http.version=HTTP/1.1', 'clone', '--filter=blob:none', '--single-branch', cloneUrl, targetDir],
           { timeout: 120000, windowsHide: true },
         );
-        results.push({ id: pid, ok: true, message: '安装成功' });
+        if (!existsSync(join(targetDir, 'plugin.json'))) {
+          results.push({ id: pid, ok: false, message: '拉取完成但缺少 plugin.json' });
+        } else {
+          results.push({ id: pid, ok: true, message: '安装成功' });
+        }
       }
     } catch (err) {
       const msg = (err?.stderr || err?.message || String(err)).trim().slice(0, 220);
@@ -277,7 +304,7 @@ async function handleRequest(msg) {
           },
           serverInfo: {
             name: 'engineering-habits-panel',
-            version: '1.0.0',
+            version: String(getCatalog().version || '1.2.1'),
           },
         },
       };

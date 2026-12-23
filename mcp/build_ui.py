@@ -9,6 +9,7 @@
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -84,13 +85,17 @@ def write_utf8_lf(path, content):
         f.write(content.replace("\r\n", "\n"))
 
 
+def _escape_script_close(text):
+    return re.sub(r"</(script)", r"<\/\1", text, flags=re.IGNORECASE)
+
+
 def main():
     build_dir = sys.argv[1] if len(sys.argv) > 1 else None
-    js_code = bundle_js(build_dir).replace("</script>", "<\\/script>")
+    js_code = _escape_script_close(bundle_js(build_dir))
     with open(os.path.join(UI_SRC, "panel-template.html"), "r", encoding="utf-8") as f:
         tpl = f.read()
     with open(CATALOG_PATH, "r", encoding="utf-8") as f:
-        catalog_json = f.read().strip()
+        catalog_json = _escape_script_close(f.read().strip())
 
     # 1. Antigravity MCP App 单文件面板
     mcp_html = tpl.replace("<!-- INLINE_BUNDLE -->", f"<script>\n{js_code}\n</script>")

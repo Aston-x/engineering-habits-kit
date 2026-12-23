@@ -38,6 +38,15 @@ sys.path.insert(0, str(HERE))
 import audit_refs  # noqa: E402
 
 
+def _default_rules_root() -> Path:
+    if (HERE / "rules").is_dir():
+        return HERE
+    res_dir = HERE.parent / "resources"
+    if (res_dir / "rules").is_dir():
+        return res_dir
+    return HERE
+
+
 def _load_cfg(root_override=None):
     cfg_path = HERE / "config.json"
     cfg = {}
@@ -47,7 +56,7 @@ def _load_cfg(root_override=None):
         base = Path(root_override).resolve()
     else:
         rr = cfg.get("rules_root", "")
-        base = Path(rr).resolve() if (rr and not str(rr).startswith("<")) else HERE
+        base = Path(rr).resolve() if (rr and not str(rr).startswith("<")) else _default_rules_root()
     return cfg, base
 
 
@@ -143,7 +152,7 @@ def check_symptom_anchors(base: Path, symptom_path: Path):
     if not symptom_path.is_file():
         return [f"[症状索引] 缺少 {symptom_path}"], 0
     txt = symptom_path.read_text(encoding="utf-8", errors="replace")
-    refs = sorted(set(re.findall(r"`(\d{2})#([A-Za-z0-9._-]+)`", txt)))
+    refs = sorted(set(re.findall(r"(?<![A-Za-z0-9_])(\d{2})#([A-Za-z0-9._-]+)", txt)))
     rules_dir = base / "rules"
     bad = []
     for doc_num, anchor in refs:
@@ -159,7 +168,7 @@ def check_symptom_anchors(base: Path, symptom_path: Path):
     return errors, len(refs)
 
 
-def check_refs(base: Path, core_path: Path, symptom_path: Path):
+def check_refs(base: Path, core_path: Path, symptom_path: Path, cfg: dict):
     srcs = []
     rules_dir = base / "rules"
     if rules_dir.is_dir():
@@ -167,6 +176,9 @@ def check_refs(base: Path, core_path: Path, symptom_path: Path):
     for extra in (base / "RULES.md", core_path, symptom_path):
         if extra.is_file():
             srcs.append(str(extra))
+    for extra_s in cfg.get("audit_extra_sources", []):
+        if isinstance(extra_s, str) and not extra_s.startswith("<") and Path(extra_s).is_file():
+            srcs.append(extra_s)
     if not srcs:
         return [], 0
     rc = audit_refs.audit(sources=srcs, quiet=True)
@@ -185,7 +197,10 @@ def check_ops_hints(base: Path, max_backups: int):
     git_state = "未启用"
     if (base / ".git").is_dir():
         try:
-            r = subprocess.run(["git", "-C", str(base), "status", "--short"], capture_output=True, text=True, timeout=10)
+            r = subprocess.run(
+                ["git", "-C", str(base), "status", "--short"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+            )
             git_state = "干净" if (r.returncode == 0 and not r.stdout.strip()) else "有未提交变更"
         except Exception:
             git_state = "查询失败"
@@ -213,7 +228,7 @@ def main():
     bud_warns, core_bytes, core_sizes = check_core_budget(base, budget)
     snip_errs, snip_hash = check_snippet_sync(cfg, core_path)
     sym_errs, sym_count = check_symptom_anchors(base, symptom_path)
-    ref_errs, ref_src_count = check_refs(base, core_path, symptom_path)
+    ref_errs, ref_src_count = check_refs(base, core_path, symptom_path, cfg)
     ops_warns, bcount, git_state = check_ops_hints(base, max_backups)
 
     errors = enc_errs + snip_errs + sym_errs + ref_errs

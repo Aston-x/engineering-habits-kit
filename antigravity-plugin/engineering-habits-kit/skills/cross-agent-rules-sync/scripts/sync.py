@@ -42,12 +42,21 @@ def _resolve_path(base, val, default_name):
     return val if os.path.isabs(val) else os.path.join(base, val)
 
 
+def _default_rules_root():
+    if os.path.isdir(os.path.join(HERE, "rules")):
+        return HERE
+    res_dir = os.path.join(os.path.dirname(HERE), "resources")
+    if os.path.isdir(os.path.join(res_dir, "rules")):
+        return res_dir
+    return HERE
+
+
 def load_config(allow_fallback=False):
-    """从同目录 config.json 读取配置；只读自检允许回退到脚本所在目录。"""
+    """从同目录 config.json 读取配置；只读自检允许回退到脚本所在目录或 ../resources。"""
     if not os.path.exists(CONFIG_PATH):
         if allow_fallback:
             return {
-                "rules_root": HERE,
+                "rules_root": _default_rules_root(),
                 "core_snippet": "core_rules_snippet.md",
                 "symptom_index": "SYMPTOM-INDEX.md",
                 "max_backups": 4,
@@ -70,7 +79,7 @@ def load_config(allow_fallback=False):
     r = cfg.get("rules_root")
     if not r or str(r).startswith("<"):
         if allow_fallback:
-            cfg["rules_root"] = HERE
+            cfg["rules_root"] = _default_rules_root()
             cfg["_fallback_mode"] = True
         else:
             sys.exit("[错误] config.json 里 rules_root 未填写（当前值=%r）。" % (r,))
