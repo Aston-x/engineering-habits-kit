@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""package_release.py —— 同步技能至插件、全量规范/文本/脱敏校验并打包分发压缩包。
+"""package_release.py —— 单一源校验、全量版本一致性检查、脱敏门禁与可复现打包。
+
+设计原则（v2.0.1）：
+  - 彻底单一源：不再往仓库内 antigravity-plugin/engineering-habits-kit/ 写入重复副本；
+    打包 engineering-habits-kit-plugin.zip 时直接从骨架目录与仓库根目录唯一源流式组装。
+  - 可复现打包：统一固定 zip 条目时间戳与规范路径顺序。
+  - 全仓版本门禁：强制核对清单、UI、MCP、规则、文档与核心脚本全部与 plugins-catalog.json 版本一致。
 
 用法：
   python scripts/package_release.py
@@ -12,7 +18,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import zipfile
@@ -25,7 +30,6 @@ if hasattr(sys.stderr, "reconfigure"):
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILLS_DIR = os.path.join(ROOT, "skills")
 PLUGIN_DIR = os.path.join(ROOT, "antigravity-plugin", "engineering-habits-kit")
-PLUGIN_SKILLS_DIR = os.path.join(PLUGIN_DIR, "skills")
 STANDALONE_DIR = os.path.join(ROOT, "standalone-rules")
 RELEASE_DIR = os.path.join(ROOT, "release")
 
@@ -37,41 +41,20 @@ ALLOWED_PLUGIN_FIELDS = {
     "suggestedPrompts", "author", "homepage", "repository", "disabled",
 }
 SKIP_NAMES = {"__pycache__", ".git", ".DS_Store"}
+FIXED_ZIP_DATE = (2026, 1, 1, 0, 0, 0)
+FORBIDDEN_DUPLICATE_PATHS = (
+    os.path.join("antigravity-plugin", "engineering-habits-kit", "skills"),
+    os.path.join("antigravity-plugin", "engineering-habits-kit", "mcp", "server.mjs"),
+    os.path.join("antigravity-plugin", "engineering-habits-kit", "assets", "plugins-catalog.json"),
+    os.path.join("antigravity-plugin", "engineering-habits-kit", "assets", "agents-map.json"),
+)
 
 
-def sync_skills_to_plugin():
-    """将 skills/、mcp/server.mjs 与 plugins-catalog.json 单一源同步到插件目录。"""
-    print("1. 同步单一源资产 -> antigravity-plugin/engineering-habits-kit/")
-    if os.path.exists(PLUGIN_SKILLS_DIR):
-        shutil.rmtree(PLUGIN_SKILLS_DIR)
-    shutil.copytree(
-        SKILLS_DIR,
-        PLUGIN_SKILLS_DIR,
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"),
+def list_skill_names():
+    return sorted(
+        d for d in os.listdir(SKILLS_DIR)
+        if os.path.isdir(os.path.join(SKILLS_DIR, d)) and d not in SKIP_NAMES
     )
-    names = sorted(os.listdir(PLUGIN_SKILLS_DIR))
-
-    # 同步 MCP 服务端与选装插件清单
-    mcp_src = os.path.join(ROOT, "mcp", "server.mjs")
-    mcp_dst = os.path.join(PLUGIN_DIR, "mcp", "server.mjs")
-    if os.path.isfile(mcp_src):
-        os.makedirs(os.path.dirname(mcp_dst), exist_ok=True)
-        shutil.copy2(mcp_src, mcp_dst)
-
-    cat_src = os.path.join(ROOT, "plugins-catalog.json")
-    cat_dst = os.path.join(PLUGIN_DIR, "assets", "plugins-catalog.json")
-    if os.path.isfile(cat_src):
-        os.makedirs(os.path.dirname(cat_dst), exist_ok=True)
-        shutil.copy2(cat_src, cat_dst)
-
-    agents_src = os.path.join(ROOT, "agents-map.json")
-    agents_dst = os.path.join(PLUGIN_DIR, "assets", "agents-map.json")
-    if os.path.isfile(agents_src):
-        os.makedirs(os.path.dirname(agents_dst), exist_ok=True)
-        shutil.copy2(agents_src, agents_dst)
-
-    print(f"   已同步 {len(names)} 个技能及 MCP/Catalog 资产: {', '.join(names)}")
-    return names
 
 
 def validate_skill(skill_dir):
@@ -98,7 +81,6 @@ def validate_skill(skill_dir):
         if not re.search(r"(?m)^description:\s*\S+", fm):
             errors.append(f"{dir_name}/SKILL.md 缺少 description")
 
-    # 检查正文 Markdown 相对链接 ./xxx
     for link in re.findall(r"\[[^\]]+\]\((\./[^)#]+)\)", text):
         rel_target = link[2:].rstrip("/")
         full_target = os.path.join(skill_dir, rel_target.replace("/", os.sep))
@@ -108,9 +90,51 @@ def validate_skill(skill_dir):
     return errors
 
 
-def validate_plugin():
-    """校验 Antigravity plugin.json 与 rules/AGENTS.md。"""
+def validate_version_consistency(version):
+    """强制校验全仓声明版本号的文件均严格等于 plugins-catalog.json 的 version。"""
     errors = []
+    vtag = f"v{version}"
+    must_contain = {
+        "README.md": vtag,
+        os.path.join("antigravity-plugin", "engineering-habits-kit", "README.md"): vtag,
+        os.path.join("standalone-rules", "AGENTS.core.md"): vtag,
+        os.path.join("antigravity-plugin", "engineering-habits-kit", "rules", "AGENTS.md"): vtag,
+        os.path.join("mcp", "server.mjs"): f"'{version}'",
+        os.path.join("mcp", "ui-src", "panel-app.js"): f"'{version}'",
+        os.path.join("scripts", "open_plugin_selector.py"): f"'{version}'",
+        os.path.join("skills", "cross-agent-rules-sync", "SKILL.md"): vtag,
+        os.path.join("skills", "cross-agent-rules-sync", "references", "architecture-and-distillation.md"): vtag,
+        os.path.join("skills", "cross-agent-rules-sync", "resources", "evals", "E1-E5-rubric.md"): vtag,
+        os.path.join("skills", "cross-agent-rules-sync", "scripts", "sync.py"): vtag,
+        os.path.join("skills", "cross-agent-rules-sync", "scripts", "health_check.py"): vtag,
+        os.path.join("skills", "cross-agent-rules-sync", "scripts", "verify_delta.py"): vtag,
+        os.path.join("skills", "cross-agent-rules-sync", "scripts", "selftest.py"): vtag,
+        "install.sh": version,
+    }
+    for rel, needle in must_contain.items():
+        fp = os.path.join(ROOT, rel)
+        if not os.path.isfile(fp):
+            errors.append(f"版本一致性检查缺少文件: {rel}")
+            continue
+        txt = open(fp, "r", encoding="utf-8").read()
+        if needle not in txt:
+            errors.append(f"版本不一致: {rel} 未包含期望标记 {needle}")
+        # 防残余不完整主次版本写法（如 v2.0 后不跟 .1）
+        stale = re.findall(r"v\d+\.\d+(?![.\d])", txt)
+        if stale:
+            errors.append(f"版本写法未统一: {rel} 存在简写版本号 {sorted(set(stale))}（应统一为 {vtag}）")
+    return errors
+
+
+def validate_plugin():
+    """校验唯一源边界、plugin.json、catalog 锁版本、UI 内嵌数据与安装脚本编码/权限。"""
+    errors = []
+
+    # 1. 严禁重新引入仓库内重复镜像副本
+    for dup_rel in FORBIDDEN_DUPLICATE_PATHS:
+        if os.path.exists(os.path.join(ROOT, dup_rel)):
+            errors.append(f"检测到禁止的重复镜像副本（应保持单一源）: {dup_rel}")
+
     manifest = os.path.join(PLUGIN_DIR, "plugin.json")
     if not os.path.isfile(manifest):
         return ["缺少 plugin.json"]
@@ -124,10 +148,8 @@ def validate_plugin():
     if not re.match(r"^[a-z0-9-]+$", str(data.get("name", ""))):
         errors.append("plugin.json name 必须为小写 kebab-case")
     logo = data.get("logo")
-    if logo:
-        logo_path = os.path.join(PLUGIN_DIR, logo.replace("/", os.sep))
-        if not os.path.isfile(logo_path):
-            errors.append(f"plugin.json logo 文件不存在: {logo}")
+    if logo and not os.path.isfile(os.path.join(PLUGIN_DIR, logo.replace("/", os.sep))):
+        errors.append(f"plugin.json logo 文件不存在: {logo}")
     prompts = data.get("suggestedPrompts", [])
     if not isinstance(prompts, list) or len(prompts) > 3:
         errors.append("plugin.json suggestedPrompts 须为不超过 3 条的数组")
@@ -142,7 +164,6 @@ def validate_plugin():
         if raw.startswith(b"---\n") or raw.startswith(b"---\r\n"):
             errors.append("插件内 rules/AGENTS.md 不应包含 YAML frontmatter")
 
-    # 校验 MCP App 配置、服务端脚本与预编译面板 HTML
     mcp_cfg = os.path.join(PLUGIN_DIR, "mcp_config.json")
     if not os.path.isfile(mcp_cfg):
         errors.append("缺少插件 mcp_config.json")
@@ -155,42 +176,33 @@ def validate_plugin():
         except Exception as exc:
             errors.append(f"mcp_config.json JSON 解析失败: {exc}")
 
-    for rel_req in (
-        os.path.join("mcp", "server.mjs"),
-        os.path.join("assets", "plugins-panel.html"),
-        os.path.join("assets", "plugins-catalog.json"),
-        os.path.join("assets", "agents-map.json"),
+    # 校验插件骨架与根目录唯一源资产齐备
+    for req_p in (
+        os.path.join(PLUGIN_DIR, "assets", "plugins-panel.html"),
+        os.path.join(ROOT, "mcp", "server.mjs"),
+        os.path.join(ROOT, "plugins-catalog.json"),
+        os.path.join(ROOT, "agents-map.json"),
+        os.path.join(ROOT, "LICENSE"),
+        os.path.join(ROOT, "install.bat"),
+        os.path.join(ROOT, "install.ps1"),
+        os.path.join(ROOT, "install.sh"),
+        os.path.join(ROOT, ".gitattributes"),
+        os.path.join(ROOT, "plugins-portal", "index.html"),
+        os.path.join(ROOT, "docs", "china-agents-commands.md"),
     ):
-        req_p = os.path.join(PLUGIN_DIR, rel_req)
         if not os.path.isfile(req_p) or os.path.getsize(req_p) == 0:
-            errors.append(f"插件缺少非空资产文件: {rel_req}")
+            errors.append(f"缺少必要非空文件: {os.path.relpath(req_p, ROOT)}")
 
-    # 校验一体化仓库安装器、文档与离线门户页
-    for repo_req in (
-        "LICENSE",
-        "install.bat",
-        "install.ps1",
-        "install.sh",
-        ".gitattributes",
-        "plugins-catalog.json",
-        "agents-map.json",
-        os.path.join("plugins-portal", "index.html"),
-        os.path.join("docs", "china-agents-commands.md"),
-    ):
-        rp = os.path.join(ROOT, repo_req)
-        if not os.path.isfile(rp) or os.path.getsize(rp) == 0:
-            errors.append(f"仓库缺少必要文件或文件为空: {repo_req}")
-
-    # 校验 plugin.json 与 plugins-catalog.json 版本号一致性及离线页内嵌目录一致性
+    # 校验版本号一致性、锁版本与离线页内嵌 catalog
     cat_path = os.path.join(ROOT, "plugins-catalog.json")
     if os.path.isfile(cat_path):
         cat_raw = open(cat_path, "r", encoding="utf-8").read().strip()
         cat_data = json.loads(cat_raw)
-        if str(cat_data.get("version", "")) != str(data.get("version", "")):
-            errors.append(
-                f"版本号不一致: plugin.json={data.get('version')} vs plugins-catalog.json={cat_data.get('version')}"
-            )
-        # 校验选装插件供应链锁版本
+        cat_ver = str(cat_data.get("version", ""))
+        if cat_ver != str(data.get("version", "")):
+            errors.append(f"版本号不一致: plugin.json={data.get('version')} vs plugins-catalog.json={cat_ver}")
+        else:
+            errors.extend(validate_version_consistency(cat_ver))
         for opt in cat_data.get("optionalPlugins", []):
             oid = opt.get("id", "?")
             if opt.get("installKind") == "git-plugin":
@@ -212,6 +224,15 @@ def validate_plugin():
             portal_txt = open(portal_path, "r", encoding="utf-8").read()
             if cat_raw not in portal_txt:
                 errors.append("plugins-portal/index.html 内嵌 catalog 与 plugins-catalog.json 不一致，请重跑 mcp/build_ui.py")
+
+    # 校验 build_ui.py 依赖锁定（禁止裸包名）
+    build_ui_p = os.path.join(ROOT, "mcp", "build_ui.py")
+    if os.path.isfile(build_ui_p):
+        btxt = open(build_ui_p, "r", encoding="utf-8").read()
+        if re.search(r'"(?:@modelcontextprotocol/ext-apps|esbuild)"\s*(?:,|\])', btxt) and "install" in btxt:
+            for ln in btxt.splitlines():
+                if '"install"' in ln and re.search(r'"(?:@modelcontextprotocol/ext-apps|esbuild)"', ln):
+                    errors.append(f"mcp/build_ui.py 存在未锁版本的裸 npm 包名: {ln.strip()}")
 
     # 校验 install.bat / install.ps1 / install.sh 编码、换行与 Git 可执行位
     bat_p = os.path.join(ROOT, "install.bat")
@@ -270,6 +291,14 @@ def run_check_script(cmd, label):
     return True
 
 
+def _write_zip_file_repro(zf, src_path, arc_name):
+    zi = zipfile.ZipInfo(arc_name, date_time=FIXED_ZIP_DATE)
+    zi.compress_type = zipfile.ZIP_DEFLATED
+    zi.external_attr = (0o755 if arc_name.endswith(".sh") else 0o644) << 16
+    with open(src_path, "rb") as f:
+        zf.writestr(zi, f.read())
+
+
 def add_dir_to_zip(zf, src_dir, arc_prefix):
     for root, dirs, fnames in os.walk(src_dir):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_NAMES)
@@ -279,7 +308,7 @@ def add_dir_to_zip(zf, src_dir, arc_prefix):
             full = os.path.join(root, fn)
             rel = os.path.relpath(full, src_dir).replace("\\", "/")
             arc = f"{arc_prefix}/{rel}" if arc_prefix else rel
-            zf.write(full, arc)
+            _write_zip_file_repro(zf, full, arc)
 
 
 def sha256_file(path):
@@ -291,7 +320,7 @@ def sha256_file(path):
 
 
 def build_releases(skill_names, words_path=""):
-    print("4. 打包生成分发压缩包 -> release/")
+    print("3. 打包生成可复现分发压缩包 -> release/")
     os.makedirs(RELEASE_DIR, exist_ok=True)
     for old in os.listdir(RELEASE_DIR):
         p = os.path.join(RELEASE_DIR, old)
@@ -299,26 +328,31 @@ def build_releases(skill_names, words_path=""):
             os.remove(p)
 
     zips = []
-    # 独立单 Skill zip
+    # 1. 独立单 Skill zip
     for name in skill_names:
         out_zip = os.path.join(RELEASE_DIR, f"{name}.zip")
         with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             add_dir_to_zip(zf, os.path.join(SKILLS_DIR, name), name)
         zips.append(out_zip)
 
-    # 全技能 + 通用常驻规则全家桶 zip
+    # 2. 全技能 + 通用常驻规则全家桶 zip
     all_zip = os.path.join(RELEASE_DIR, "skills-all-in-one.zip")
     with zipfile.ZipFile(all_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for name in skill_names:
             add_dir_to_zip(zf, os.path.join(SKILLS_DIR, name), f"skills/{name}")
         add_dir_to_zip(zf, STANDALONE_DIR, "standalone-rules")
-        zf.write(os.path.join(ROOT, "README.md"), "README.md")
+        _write_zip_file_repro(zf, os.path.join(ROOT, "README.md"), "README.md")
     zips.append(all_zip)
 
-    # Antigravity Plugin zip
+    # 3. Antigravity Plugin zip（流式组装插件骨架 + 根目录唯一源，工作树零重复）
     plugin_zip = os.path.join(RELEASE_DIR, "engineering-habits-kit-plugin.zip")
     with zipfile.ZipFile(plugin_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         add_dir_to_zip(zf, PLUGIN_DIR, "engineering-habits-kit")
+        for name in skill_names:
+            add_dir_to_zip(zf, os.path.join(SKILLS_DIR, name), f"engineering-habits-kit/skills/{name}")
+        _write_zip_file_repro(zf, os.path.join(ROOT, "mcp", "server.mjs"), "engineering-habits-kit/mcp/server.mjs")
+        _write_zip_file_repro(zf, os.path.join(ROOT, "plugins-catalog.json"), "engineering-habits-kit/assets/plugins-catalog.json")
+        _write_zip_file_repro(zf, os.path.join(ROOT, "agents-map.json"), "engineering-habits-kit/assets/agents-map.json")
     zips.append(plugin_zip)
 
     manifest_path = os.path.join(RELEASE_DIR, "MANIFEST.sha256.txt")
@@ -332,7 +366,7 @@ def build_releases(skill_names, words_path=""):
     with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
 
-    print("5. 复扫打包产物 (.zip) 内部条目脱敏门禁")
+    print("4. 复扫打包产物 (.zip) 内部条目脱敏门禁")
     for zp in zips:
         zcmd = [sys.executable, DISTILL_SCRIPT, zp]
         if words_path:
@@ -344,13 +378,12 @@ def build_releases(skill_names, words_path=""):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="校验并打包 Skill 与 Antigravity Plugin")
+    parser = argparse.ArgumentParser(description="校验并打包 Skill 与 Antigravity Plugin（单一源无重复）")
     parser.add_argument("--words", default="", help="可选的本地敏感词表文件（仅本地扫描用，不打包）")
     args = parser.parse_args()
 
-    skill_names = sync_skills_to_plugin()
-
-    print("2. 校验 Skill 与 Plugin 规范")
+    skill_names = list_skill_names()
+    print(f"1. 校验 Skill、单一源与全仓版本一致性（技能 {len(skill_names)} 个: {', '.join(skill_names)}）")
     errs = []
     for name in skill_names:
         errs.extend(validate_skill(os.path.join(SKILLS_DIR, name)))
@@ -359,9 +392,9 @@ def main():
         for e in errs:
             print(f"   [规范错误] {e}")
         return 1
-    print("   [通过] 所有 Skill frontmatter、相对链接与 Plugin 清单均合规。")
+    print("   [通过] 所有 Skill、唯一源边界、版本一致性与 Plugin 清单均合规。")
 
-    print("3. 执行文本/脚本完整性与脱敏扫描")
+    print("2. 执行文本/脚本完整性与脱敏扫描")
     if not run_check_script([sys.executable, INTEGRITY_SCRIPT, ROOT], "check_text_integrity.py"):
         print("   [失败] 文本或脚本完整性检查未通过。")
         return 1

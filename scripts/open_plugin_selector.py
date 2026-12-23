@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import webbrowser
@@ -101,34 +102,44 @@ def install_via_cli(ids, mirror_id):
                 ["clone", "--filter=blob:none", "--single-branch", url, dst]
             )
             r = subprocess.run(clone_args)
-        if r.returncode != 0 or not os.path.isfile(os.path.join(dst, "plugin.json")):
-            print(f"[已失败] {pid} 拉取失败（rc={r.returncode}，可尝试 --mirror gh-proxy 或检查代理状态）", file=sys.stderr)
-            failed += 1
-        elif pinned_commit:
-            cur_sha = _git_head_sha(dst)
-            if cur_sha != pinned_commit:
-                print(f"[已失败] {pid} 提交 SHA 校验不一致（期望 {pinned_commit[:8]}，实得 {cur_sha[:8]}）", file=sys.stderr)
+            if r.returncode != 0 or not os.path.isfile(os.path.join(dst, "plugin.json")):
+                shutil.rmtree(dst, ignore_errors=True)
+                print(f"[已失败] {pid} 拉取失败（rc={r.returncode}，已清理半成品目录，可尝试 --mirror gh-proxy 或检查代理状态）", file=sys.stderr)
                 failed += 1
-            else:
-                print(f"[已确认] {pid} 已安装并校验通过 ({pinned_ref or cur_sha[:8]}) -> {dst}")
+                continue
+            if pinned_commit:
+                cur_sha = _git_head_sha(dst)
+                if cur_sha != pinned_commit:
+                    shutil.rmtree(dst, ignore_errors=True)
+                    print(f"[已失败] {pid} 提交 SHA 校验不一致（期望 {pinned_commit[:8]}，实得 {cur_sha[:8]}，已清理残留目录）", file=sys.stderr)
+                    failed += 1
+                    continue
+            if prefix:
+                subprocess.run(["git", "-C", dst, "remote", "set-url", "origin", spec["repoUrl"]], capture_output=True)
+            print(f"[已确认] {pid} 已安装并校验通过 ({pinned_ref or 'HEAD'}) -> {dst}")
+            continue
+        if r.returncode != 0 or not os.path.isfile(os.path.join(dst, "plugin.json")):
+            print(f"[已失败] {pid} 更新失败（rc={r.returncode}）", file=sys.stderr)
+            failed += 1
         else:
-            print(f"[已确认] {pid} 已安装到 {dst}")
+            print(f"[已确认] {pid} 已更新到 {dst}")
     return 1 if failed else 0
 
 
 def main():
-    parser = argparse.ArgumentParser(description="插件选装页面启动器与终端选装工具")
+    cat = load_catalog()
+    valid_mirrors = [m["id"] for m in cat.get("mirrors", [])] or ["direct"]
+    parser = argparse.ArgumentParser(description=f"插件选装页面启动器与终端选装工具 (v{cat.get('version', '2.0.1')})")
     parser.add_argument("--cli", action="store_true", help="在终端列出或安装选装插件，不打开页面")
     parser.add_argument("--install", nargs="*", default=[], help="指定要安装的开源插件 ID（配合 --cli）")
-    parser.add_argument("--mirror", default="direct", choices=["direct", "gh-proxy", "ghproxy-net"], help="GitHub 拉取路线")
+    parser.add_argument("--mirror", default=valid_mirrors[0], choices=valid_mirrors, help="GitHub 拉取路线")
     args = parser.parse_args()
 
     if args.install:
         return install_via_cli(args.install, args.mirror)
 
     if args.cli:
-        cat = load_catalog()
-        print("=== 必装本体插件 ===")
+        print(f"=== 必装本体插件 (v{cat.get('version', '2.0.1')}) ===")
         print(f"  * {cat['corePlugin']['id']} - {cat['corePlugin']['name']}")
         print("\n=== 可选装插件清单 ===")
         for p in cat.get("optionalPlugins", []):

@@ -139,6 +139,8 @@ def apply_marker_block(existing, snippet):
     pat = re.compile(r"<!--\s*CORE-RULES-SYNC-BEGIN(?:（[^）]*）)?\s*-->[\s\S]*?<!--\s*CORE-RULES-SYNC-END\s*-->\n?")
     if pat.search(norm):
         return pat.sub(lambda _m: block, norm, count=1)
+    if re.search(r"<!--\s*CORE-RULES-SYNC-BEGIN(?:（[^）]*）)?\s*-->", norm):
+        raise ValueError("目标文件存在未闭合的 CORE-RULES-SYNC-BEGIN 标记，拒绝追加重复受控块")
     sep = (norm.rstrip() + "\n\n") if norm.strip() else ""
     return sep + block
 
@@ -208,6 +210,30 @@ def build_summary(root, src_path, snippet):
     return f"<!-- 由 sync.py 生成，勿手改。 -->\n{GEN_TIME_PREFIX}{ts}\n\n{snippet}\n\n{body}\n\n{snap}\n"
 
 
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _remove_tree_no_follow(path):
+    if os.path.islink(path) or (hasattr(os.path, "isjunction") and os.path.isjunction(path)):
+        try:
+            os.unlink(path)
+        except IsADirectoryError:
+            os.rmdir(path)
+        return
+    if not os.path.isdir(path):
+        if os.path.exists(path):
+            os.unlink(path)
+        return
+    for name in os.listdir(path):
+        _remove_tree_no_follow(os.path.join(path, name))
+    os.rmdir(path)
+
+
 def _prune_backups(backup_dir, keep):
     if not os.path.isdir(backup_dir):
         return 0
@@ -218,9 +244,11 @@ def _prune_backups(backup_dir, keep):
     removed = 0
     for name in ts_dirs[keep:]:
         p = os.path.join(backup_dir, name)
-        shutil.rmtree(p, ignore_errors=True)
-        if not os.path.exists(p):
+        try:
+            _remove_tree_no_follow(p)
             removed += 1
+        except OSError:
+            pass
     return removed
 
 
@@ -265,9 +293,13 @@ def cmd_check(root, cfg):
     pointers = _filter_targets(cfg, "pointer_targets")
     summaries = _filter_targets(cfg, "summary_sources")
     markers = _filter_list(cfg, "marker_targets")
+    foreign = cfg.get("foreign_markers", [])
     exclude = cfg.get("envtools_exclude_prefixes", ["00-", "topic."])
 
     for target, idx_ref in pointers.items():
+        if os.path.isfile(target) and _has_foreign_marker(_read_utf8(target), foreign):
+            print(f"  [跳过·外部托管] {target}")
+            continue
         want = build_pointer(root, idx_ref, snippet)
         if not os.path.isfile(target) or strip_volatile(_read_utf8(target)) != strip_volatile(want):
             print(f"  [不一致·指针] {target}")
@@ -279,6 +311,9 @@ def cmd_check(root, cfg):
         if not os.path.isfile(src):
             print(f"  [缺失·摘要源] {src}")
             ok = False
+            continue
+        if os.path.isfile(target) and _has_foreign_marker(_read_utf8(target), foreign):
+            print(f"  [跳过·外部托管] {target}")
             continue
         want = build_summary(root, src, snippet)
         if not os.path.isfile(target) or strip_volatile(_read_utf8(target)) != strip_volatile(want):
@@ -293,7 +328,15 @@ def cmd_check(root, cfg):
             ok = False
             continue
         cur = _read_utf8(target)
-        want = apply_marker_block(cur, snippet)
+        if _has_foreign_marker(cur, foreign):
+            print(f"  [跳过·外部托管] {target}")
+            continue
+        try:
+            want = apply_marker_block(cur, snippet)
+        except ValueError as exc:
+            print(f"  [错误·受控块] {target}: {exc}")
+            ok = False
+            continue
         if cur != want:
             print(f"  [不一致·受控块] {target}")
             ok = False
@@ -366,14 +409,35 @@ def cmd_sync(root, cfg, canary=False, skip_audit=False):
     for i, target in enumerate(dedup_backup):
         if os.path.isfile(target):
             flat = f"{i:02d}__{os.path.basename(target)}"
-            shutil.copy2(target, os.path.join(bdir, flat))
-            manifest.append({"backup_name": flat, "original_path": target, "bytes": os.path.getsize(target)})
+            dst_bak = os.path.join(bdir, flat)
+            shutil.copy2(target, dst_bak)
+            manifest.append({
+                "backup_name": flat,
+                "original_path": target,
+                "bytes": os.path.getsize(target),
+                "sha256": _sha256_file(dst_bak),
+            })
     _write_atomic(os.path.join(bdir, "manifest.json"), json.dumps({"created": ts, "files": manifest}, ensure_ascii=False, indent=2) + "\n")
 
+    # 原子切换 last/：先拷至临时目录，再换名保留回滚余地，避免中途失败丢失旧 last
     last_dir = os.path.join(backup_dir, "last")
+    last_tmp = os.path.join(backup_dir, "last.tmp")
+    last_prev = os.path.join(backup_dir, "last.prev")
+    if os.path.exists(last_tmp):
+        _remove_tree_no_follow(last_tmp)
+    shutil.copytree(bdir, last_tmp)
+    if os.path.exists(last_prev):
+        _remove_tree_no_follow(last_prev)
     if os.path.exists(last_dir):
-        shutil.rmtree(last_dir, ignore_errors=True)
-    shutil.copytree(bdir, last_dir)
+        os.rename(last_dir, last_prev)
+    try:
+        os.rename(last_tmp, last_dir)
+    except Exception:
+        if os.path.exists(last_prev) and not os.path.exists(last_dir):
+            os.rename(last_prev, last_dir)
+        raise
+    if os.path.exists(last_prev):
+        _remove_tree_no_follow(last_prev)
     _prune_backups(backup_dir, keep)
 
     written = 0
@@ -410,7 +474,11 @@ def cmd_sync(root, cfg, canary=False, skip_audit=False):
             print(f"  [跳过·外部托管] {target}")
             skipped_foreign += 1
             continue
-        want = apply_marker_block(cur, snippet)
+        try:
+            want = apply_marker_block(cur, snippet)
+        except ValueError as exc:
+            print(f"  [错误·受控块] {target}: {exc}")
+            return 1
         if os.path.isfile(target) and cur == want:
             continue
         _write_atomic(target, want)
@@ -440,20 +508,28 @@ def cmd_restore(root, cfg):
     man = json.loads(_read_utf8(mf))
     restored = 0
     for item in man.get("files", []):
-        src = os.path.join(last_dir, item["backup_name"])
+        bname = str(item.get("backup_name", ""))
+        src = os.path.realpath(os.path.join(last_dir, bname))
+        last_real = os.path.realpath(last_dir)
+        if not bname or os.path.commonpath([last_real, src]) != last_real or src == last_real:
+            print(f"  [跳过·非法备份路径] {bname}")
+            continue
         dst = item["original_path"]
         if not os.path.isfile(src):
             print(f"  [跳过·备份缺失] {dst}")
             continue
-        os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
-        shutil.copy2(src, dst)
+        expected_sha = str(item.get("sha256", "")).strip().lower()
+        if expected_sha and _sha256_file(src).lower() != expected_sha:
+            print(f"  [跳过·哈希不符] {dst}")
+            continue
+        _write_atomic(dst, _read_utf8(src))
         restored += 1
     print(f"[已确认] 已从 {man.get('created')} 备份恢复 {restored} 个文件。")
     return 0
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.0 单一源同步器")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.0.1 单一源同步器")
     parser.add_argument("--root", default=DEFAULT_ROOT, help="规则根目录")
     parser.add_argument("--check", action="store_true", help="只读检查同步与路由状态")
     parser.add_argument("--audit", action="store_true", help="运行引用审计")

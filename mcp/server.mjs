@@ -6,7 +6,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import readline from 'node:readline';
@@ -197,7 +197,7 @@ async function installGitPlugins(pluginIds, mirrorId = 'direct') {
   }
   const mirrors = catalog.mirrors || [];
   const mirror = mirrors.find((m) => m.id === mirrorId);
-  if (mirrorId && !mirror) {
+  if (!mirror) {
     const payload = getStatusPayload();
     payload.results = pluginIds.map((pid) => ({ id: String(pid), ok: false, message: `未知镜像路线: ${mirrorId}` }));
     return payload;
@@ -248,18 +248,31 @@ async function installGitPlugins(pluginIds, mirrorId = 'direct') {
         const cloneArgs = pinnedRef
           ? [...gitSslArgs(), 'clone', '--branch', pinnedRef, '--depth', '1', cloneUrl, targetDir]
           : [...gitSslArgs(), 'clone', '--filter=blob:none', '--single-branch', cloneUrl, targetDir];
-        await execFileAsync('git', cloneArgs, { timeout: 120000, windowsHide: true });
+        try {
+          await execFileAsync('git', cloneArgs, { timeout: 120000, windowsHide: true });
+        } catch (cloneErr) {
+          try { rmSync(targetDir, { recursive: true, force: true }); } catch {}
+          throw cloneErr;
+        }
         if (!existsSync(join(targetDir, 'plugin.json'))) {
-          results.push({ id: pid, ok: false, message: '拉取完成但缺少 plugin.json' });
+          try { rmSync(targetDir, { recursive: true, force: true }); } catch {}
+          results.push({ id: pid, ok: false, message: '拉取完成但缺少 plugin.json（已清理半成品目录）' });
         } else if (pinnedCommit) {
           const { stdout } = await execFileAsync('git', ['-C', targetDir, 'rev-parse', 'HEAD'], { timeout: 15000, windowsHide: true });
           const curSha = stdout.trim().toLowerCase();
           if (curSha !== pinnedCommit) {
-            results.push({ id: pid, ok: false, message: `提交 SHA 校验不一致（期望 ${pinnedCommit.slice(0, 8)}，实得 ${curSha.slice(0, 8)}）` });
+            try { rmSync(targetDir, { recursive: true, force: true }); } catch {}
+            results.push({ id: pid, ok: false, message: `提交 SHA 校验不一致（期望 ${pinnedCommit.slice(0, 8)}，实得 ${curSha.slice(0, 8)}，已清理残留目录）` });
           } else {
+            if (prefix) {
+              try { await execFileAsync('git', ['-C', targetDir, 'remote', 'set-url', 'origin', spec.repoUrl], { timeout: 10000, windowsHide: true }); } catch {}
+            }
             results.push({ id: pid, ok: true, message: `安装成功（已校验 ${pinnedRef || curSha.slice(0, 8)}）` });
           }
         } else {
+          if (prefix) {
+            try { await execFileAsync('git', ['-C', targetDir, 'remote', 'set-url', 'origin', spec.repoUrl], { timeout: 10000, windowsHide: true }); } catch {}
+          }
           results.push({ id: pid, ok: true, message: '安装成功' });
         }
       }
@@ -325,6 +338,7 @@ const TOOLS = [
         mirrorId: { type: 'string' },
       },
       required: ['pluginIds'],
+      additionalProperties: false,
     },
     _meta: {
       ui: {
@@ -335,13 +349,16 @@ const TOOLS = [
 ];
 
 async function handleRequest(msg) {
-  if (!msg || typeof msg !== 'object') return null;
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return null;
   const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined;
   if (!hasId) return null;
+  if (msg.id !== null && typeof msg.id !== 'string' && typeof msg.id !== 'number') {
+    return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request id' } };
+  }
 
   const id = msg.id;
   const method = String(msg.method || '');
-  const params = msg.params || {};
+  const params = (msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)) ? msg.params : {};
 
   try {
     if (method === 'initialize') {
@@ -358,7 +375,7 @@ async function handleRequest(msg) {
           },
           serverInfo: {
             name: 'engineering-habits-panel',
-            version: String(getCatalog().version || '2.0.0'),
+            version: String(getCatalog().version || '2.0.1'),
           },
         },
       };
@@ -439,7 +456,7 @@ async function handleRequest(msg) {
       }
 
       if (name === 'install_optional_plugins') {
-        const sc = await installGitPlugins(args.pluginIds, args.mirrorId || 'direct');
+        const sc = await installGitPlugins(args.pluginIds, args.mirrorId === undefined ? 'direct' : args.mirrorId);
         const list = Array.isArray(sc.results) ? sc.results : [];
         const okCount = list.filter((r) => r.ok).length;
         const failCount = list.length - okCount;

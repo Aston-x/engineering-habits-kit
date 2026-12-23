@@ -1,8 +1,8 @@
 # engineering-habits-kit
 
-自用的 AI Agent 规则体系骨干仓库（当前版本 **v2.0.0**），提供精简预算规则骨架、跨工具单一源同步、fail-closed 脱敏门禁、双平台引用审计与多终端安装脚本。
+自用的 AI Agent 规则体系骨干仓库（当前版本 **v2.0.1**），提供精简预算规则骨架、单一源同步、三次熔断停止转人工、fail-closed 脱敏门禁、双平台引用审计与多终端安装脚本。
 
-## v2.0.0 包含内容
+## v2.0.1 包含内容
 
 - **规则体系骨干**（`skills/cross-agent-rules-sync/`）：
   - **精简预算骨架**（`resources/`）：`core_rules_snippet.md`（≤35 行）、`preferences.example.md`（偏好与底线解耦）、`rules/00-INDEX.md`（≤10 行路由）、模块 `A–D`（单模块 ≤80 行）、`topic.example.md`、`SYMPTOM-INDEX.md`、`HANDOFF.template.md`、`evals/E1-E5-rubric.md`、`archive/incidents/`。
@@ -11,7 +11,7 @@
     - `health_check.py`：UTF-8 无 BOM + LF、35/10/80 行预算、红线 SHA-256 漂移与真实 Markdown 标题锚点校验
     - `distill_check.py`：fail-closed 三态脱敏门禁（`CLEAN=0` / `FINDINGS=1` / `INCOMPLETE=2`），支持 `.zip` 产物成员扫描与边界白名单
     - `audit_refs.py`：Windows / `%ENV%` / POSIX 双平台死引用审计（防截断、缺目标返回 `2`）
-    - `verify_delta.py`：独立增量校验器（供 Stop Hook / `pre-commit`，带连续阻断熔断）
+    - `verify_delta.py`：独立增量校验器（供 Stop Hook / `pre-commit`，连续失败 3 次即锁存 `exit 3` 停止重试并转入人工判断）
     - `livefacts.py`：跨平台活事实采集（非 Windows 显式 `UNSUPPORTED`）
     - `selftest.py`：隔离临时目录全量回归自检（stdlib，净增量为 0）
 - **常驻底线规则**（`standalone-rules/AGENTS.core.md`）：9 条核心工程底线 + 4 个骨干 Skill 路由，默认不绑定个人风格偏好。
@@ -20,8 +20,9 @@
   - `windows-agent-pitfalls`：Windows 编码（BOM/CRLF/LF）、别名/管道、提权/桌面与文件系统常见坑
   - `safe-engineering-verification`：真实退出码校验、隔离测试、白名单边界、清理三层校验与多代理单一写者
 - **安装器与选装插件面板**（`install.bat` / `install.ps1` / `install.sh` + `mcp/server.mjs` + `plugins-catalog.json` + `agents-map.json`）：
-  - 覆写已有 Skill/插件目录前先备份并校验非空，自动轮转保留最近 4 份；
-  - 选装 Git 插件与 `npx` 配置均锁定显式版本与 commit SHA，克隆后校验 `HEAD`；
+  - 仓库严格保持单一源：不在 `antigravity-plugin/engineering-habits-kit/` 提交重复的 `skills/`、`mcp/server.mjs`、`plugins-catalog.json`、`agents-map.json` 副本，由安装器与打包脚本从根目录唯一源组装；
+  - 覆写已有 Skill/插件目录前先备份并校验非空，复制失败自动回滚，自动轮转保留最近 4 份；
+  - 选装 Git 插件与 `npx` 配置均锁定显式版本与 commit SHA，克隆后校验 `HEAD`（失败自动清理残留目录，镜像拉取校验后自动还原官方 `origin`）；
   - 仅在命中 Antigravity 时创建 `.gemini/config/plugins/`；`install.sh` 仅在 Windows Git Bash 下附加 `http.sslBackend=openssl`。
 
 ## 拉取与安装

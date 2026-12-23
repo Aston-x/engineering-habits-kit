@@ -1,8 +1,8 @@
-# 规则治理与脱敏架构手册（v2.0）
+# 规则治理与脱敏架构手册（v2.0.1）
 
 ## 1. 单一权威源与精简预算架构
 
-为避免长规则文件挤占上下文、触发截断或出现条号撞车，v2.0 采用严格分层与行预算：
+为避免长规则文件挤占上下文、触发截断或出现条号撞车，v2.0.1 采用严格分层与行预算：
 
 | 层级 | 文件 / 目录 | 默认预算 / 约束 | 维护方式 |
 | :--- | :--- | :--- | :--- |
@@ -19,7 +19,7 @@
 - **单一标记**：体系内部统一使用 `<!-- CORE-RULES-SYNC-BEGIN -->` 与 `<!-- CORE-RULES-SYNC-END -->`；当启用 `include_preferences: true` 时，`preferences.md` 自动注入标记内部。
 - **跨体系互斥**：`config.json` 的 `foreign_markers` 列出外部托管标记；命中时 `sync.py` 与 `health_check.py` 同步跳过，避免误覆盖原有记忆。
 - **金丝雀与外置备份**：先跑 `scripts/sync.py --canary` 写入 `canary_target` 核验无误，再跑全量；`backup_root` 可指向非系统盘并按 `max_backups` 轮转，保留 `last/` 一键 `--restore`。
-- **增量熔断校验**：`scripts/verify_delta.py` 仅校验变更文件，支持 `--max-blocks 3` 连续阻断熔断放行，可挂载 Stop Hook 或 `pre-commit`。
+- **增量熔断锁存校验**：`scripts/verify_delta.py` 仅校验变更文件；连续失败达到 `--max-blocks 3` 时写入持久 `halted: true` 锁存状态并返回 `exit 3`，立即停止自动重试并转入人工判断（绝不清零计数或自动放行）；人工排查后需显式传 `--reset-breaker` 解锁。可挂载 Stop Hook 或 `pre-commit`。
 
 ## 3. fail-closed 脱敏门禁与引用审计
 

@@ -367,7 +367,23 @@ function applyServerPayload(sc) {
   renderAll();
 }
 
+function renderMirrorOptions() {
+  const sel = $('mirrorSelect');
+  const mirrors = state.catalog?.mirrors || [];
+  if (!sel || !mirrors.length) return;
+  const prev = sel.value || 'direct';
+  sel.innerHTML = '';
+  mirrors.forEach((m) => {
+    const opt = document.createElement('option');
+    opt.value = m.id;
+    opt.textContent = m.name;
+    sel.appendChild(opt);
+  });
+  if (mirrors.some((m) => m.id === prev)) sel.value = prev;
+}
+
 function renderAll() {
+  renderMirrorOptions();
   const coreCount = state.installedPlugins[state.catalog?.corePlugin?.id] ? 1 : 0;
   const optList = state.catalog?.optionalPlugins || [];
   const optInstalled = optList.filter((p) => state.installedPlugins[p.id]).length;
@@ -448,7 +464,7 @@ async function init() {
 
   if (isEmbedded) {
     try {
-      app = new App({ name: 'engineering-habits-plugins', version: '2.0.0' }, {});
+      app = new App({ name: 'engineering-habits-plugins', version: '2.0.1' }, {});
       app.ontoolresult = (result) => {
         if (result?.structuredContent) applyServerPayload(result.structuredContent);
       };

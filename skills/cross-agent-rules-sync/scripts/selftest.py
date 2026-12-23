@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""engineering-habits-kit v2.0 全量自动化回归测试（纯 stdlib，临时目录自回收净增量为 0）。"""
+"""engineering-habits-kit v2.0.1 全量自动化回归测试（纯 stdlib，临时目录自回收净增量为 0）。"""
 
 import atexit
 import json
@@ -149,16 +149,25 @@ def test_sync_canary_backup_and_foreign():
     assert (td / "INDEX-DIGEST.md").exists() and (td / "ENV-TOOLS.txt").exists()
     assert ext_backup.is_dir() and (ext_backup / "last" / "manifest.json").is_file()
 
-    # 全量同步：other 被写入，foreign 被互斥跳过
+    # 全量同步：other 被写入，foreign 被互斥跳过，且 --check 也跳过 foreign 不误报
     r2 = subprocess.run([sys.executable, str(SCRIPTS / "sync.py"), "--root", str(td)], capture_output=True, text=True, encoding="utf-8")
     assert r2.returncode == 0, r2.stdout + r2.stderr
     assert other_ep.exists() and "custom" in foreign_ep.read_text(encoding="utf-8")
     assert "CORE-RULES-SYNC-BEGIN" not in foreign_ep.read_text(encoding="utf-8")
 
+    r_chk = subprocess.run([sys.executable, str(SCRIPTS / "sync.py"), "--root", str(td), "--check"], capture_output=True, text=True, encoding="utf-8")
+    assert r_chk.returncode == 0, r_chk.stdout + r_chk.stderr
+
+    # manifest 含 sha256 且 --restore 可正常恢复
+    man = json.loads((ext_backup / "last" / "manifest.json").read_text(encoding="utf-8"))
+    assert all("sha256" in f for f in man.get("files", [])), man
+    r_res = subprocess.run([sys.executable, str(SCRIPTS / "sync.py"), "--root", str(td), "--restore"], capture_output=True, text=True, encoding="utf-8")
+    assert r_res.returncode == 0, r_res.stdout + r_res.stderr
+
     # 健康体检空白归一化校验
     r3 = subprocess.run([sys.executable, str(SCRIPTS / "health_check.py"), "--root", str(td)], capture_output=True, text=True, encoding="utf-8")
     assert r3.returncode == 0, r3.stdout + r3.stderr
-    print("[PASS] sync 金丝雀/外部备份/跨体系互斥/自动生成索引/健康体检 全部通过")
+    print("[PASS] sync 金丝雀/外部备份sha256/恢复/跨体系互斥(--check)/自动生成索引/健康体检 全部通过")
 
 
 def test_verify_delta_breaker():
@@ -173,13 +182,26 @@ def test_verify_delta_breaker():
             capture_output=True, text=True, encoding="utf-8",
         )
         assert r.returncode == 1 and f"阻断 {i}/3" in r.stdout, r.stdout
-    # 第 3 次触发熔断放行（exit 0）
+    # 第 3 次触发熔断停止并转人工（exit 3，绝不放行）
     r3 = subprocess.run(
         [sys.executable, str(SCRIPTS / "verify_delta.py"), "--root", str(td), "--files", str(bad), "--state-file", str(state), "--max-blocks", "3"],
         capture_output=True, text=True, encoding="utf-8",
     )
-    assert r3.returncode == 0 and "熔断放行" in r3.stdout, r3.stdout
-    print("[PASS] verify_delta 增量语法校验与 3 次熔断放行 通过")
+    assert r3.returncode == 3 and "熔断停止·转人工" in r3.stdout, (r3.returncode, r3.stdout)
+    # 锁存状态后再次自动重试依然返回 exit 3（即使文件尚未解锁也不自动放行）
+    r4 = subprocess.run(
+        [sys.executable, str(SCRIPTS / "verify_delta.py"), "--root", str(td), "--files", str(bad), "--state-file", str(state), "--max-blocks", "3"],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r4.returncode == 3 and "处于锁定状态" in r4.stdout, (r4.returncode, r4.stdout)
+    # 人工修复并显式 --reset-breaker 后恢复通过
+    bad.write_text("x = 1\n", encoding="utf-8", newline="\n")
+    r5 = subprocess.run(
+        [sys.executable, str(SCRIPTS / "verify_delta.py"), "--root", str(td), "--files", str(bad), "--state-file", str(state), "--reset-breaker"],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r5.returncode == 0 and "已解除熔断锁存" in r5.stdout, (r5.returncode, r5.stdout)
+    print("[PASS] verify_delta 增量语法校验与 3 次熔断停止转人工(exit 3)锁存/解锁 通过")
 
 
 def test_livefacts_placeholders():

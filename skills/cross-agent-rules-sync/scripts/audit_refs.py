@@ -168,7 +168,19 @@ def audit(root=DEFAULT_ROOT, sources=None, quiet=False):
                 if not cand:
                     skipped += 1
                     continue
-                if any(cand == ig or cand.startswith(ig.rstrip("\\/") + "\\") or cand.startswith(ig.rstrip("\\/") + "/") for ig in ignores):
+                def _is_ignored_path(val):
+                    n_val = val.replace("/", "\\").rstrip("\\")
+                    if os.name == "nt":
+                        n_val = n_val.lower()
+                    for raw_ig in ignores:
+                        n_ig = raw_ig.replace("/", "\\").rstrip("\\")
+                        if os.name == "nt":
+                            n_ig = n_ig.lower()
+                        if n_val == n_ig or n_val.startswith(n_ig + "\\"):
+                            return True
+                    return False
+
+                if _is_ignored_path(cand):
                     skipped += 1
                     continue
                 if _is_date_template(cand):

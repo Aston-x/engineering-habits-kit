@@ -56,7 +56,7 @@ def bundle_js(build_dir=None):
                 with open(os.path.join(tmp, "package.json"), "w", encoding="utf-8") as f:
                     f.write('{"name":"mcp-ui-build","private":true,"type":"module"}\n')
                 npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
-                r = subprocess.run([npm_cmd, "install", "--no-audit", "--no-fund", "@modelcontextprotocol/ext-apps", "esbuild"], cwd=tmp, capture_output=True, text=True)
+                r = subprocess.run([npm_cmd, "install", "--no-audit", "--no-fund", "@modelcontextprotocol/ext-apps@2.2.0", "esbuild@0.28.2"], cwd=tmp, capture_output=True, text=True)
                 if r.returncode != 0:
                     raise RuntimeError(f"npm install failed: {r.stderr}")
                 esbuild_bin = os.path.join(tmp, "node_modules", ".bin", "esbuild.cmd" if os.name == "nt" else "esbuild")

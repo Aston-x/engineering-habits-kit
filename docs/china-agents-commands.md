@@ -52,7 +52,7 @@ bash install.sh --agents codex,opencode --mirror ghproxy-net
 - 自动探测要求至少命中一个标志文件/子目录（`probePaths`）、PATH 可执行命令（`probeCmds`）或非空配置目录（`probeNonEmptyDir`）；**单纯空目录不会判定为已安装**。
 - 仅当目标确实包含 `antigravity` 时才会部署 `.gemini/config/plugins/engineering-habits-kit/`，未装 Antigravity 的环境不会创建 `.gemini/` 目录。
 - 修改已有文件与覆盖已有 Skill/插件目录前先备份至 `~/.ai-habits-kit/backup/<时间戳>/`（自动轮转保留最近 4 份，校验备份非空后再写入）；若文件已含外部受控同步托管标记（含 `CORE-RULES-SYNC-BEGIN`）则自动跳过，避免覆盖。
-- 目录清单 `plugins-catalog.json` 中可直装的选装插件均已锁定 `ref` 与 `commit` SHA（安装时自动校验 `HEAD`；已有仓库不盲目 `pull` 漂移）。
+- 目录清单 `plugins-catalog.json` 中可直装的选装插件均已锁定 `ref` 与 `commit` SHA（安装时自动校验 `HEAD`，失败自动清理残留目录；镜像拉取校验后自动还原官方 `origin`；已有仓库不盲目 `pull` 漂移）。
 
 ## 4. 选装插件管理
 

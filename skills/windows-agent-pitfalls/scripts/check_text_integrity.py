@@ -24,7 +24,7 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-TEXT_EXT = (".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".csv", ".py", ".bat", ".cmd", ".ps1", ".sh", ".mjs")
+TEXT_EXT = (".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".csv", ".py", ".bat", ".cmd", ".ps1", ".sh", ".mjs", ".js", ".ts", ".html", ".css", ".svg")
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", "_backup", "release"}
 
 

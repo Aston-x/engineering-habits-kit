@@ -54,7 +54,7 @@ case "$MIRROR" in
 esac
 
 TARGET_HOME="${HOME_OVERRIDE:-$HOME}"
-TS="$(date +%Y%m%d-%H%M%S)"
+TS="$(date +%Y%m%d-%H%M%S)_$$"
 BACKUP_ROOT="$TARGET_HOME/.ai-habits-kit/backup/$TS"
 CORE_RULE_FILE="$REPO_ROOT/standalone-rules/AGENTS.core.md"
 AGENTS_MAP_FILE="$REPO_ROOT/agents-map.json"
@@ -83,7 +83,11 @@ done
 PY_LABEL="${PY_BIN:+$(basename "$PY_BIN")}"
 PY_LABEL="${PY_LABEL:-python3}"
 
-echo "=== 工程纪律与排障技能套件安装报告 ==="
+APP_VER="2.0.1"
+if [ -n "$PY_BIN" ]; then
+  APP_VER="$("$PY_BIN" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("version", "2.0.1"))' "$CATALOG_FILE" 2>/dev/null || echo "2.0.1")"
+fi
+echo "=== 工程纪律与排障技能套件安装报告 (v${APP_VER}) ==="
 echo "模式: $([ "$DRY_RUN" -eq 1 ] && echo 'DryRun 只读预览' || echo '执行安装') | 目标主目录: $TARGET_HOME"
 
 # 解析 agents-map.json 并按真实标志路径 / 可执行命令 / 非空目录严格探测
@@ -206,6 +210,7 @@ rotate_backups() {
 
 backup_dir_before_replace() {
   local dst="$1"
+  LAST_BAK_DST=""
   [ -e "$dst" ] || [ -L "$dst" ] || return 0
   if [ -L "$dst" ]; then
     rm -f "$dst"
@@ -227,6 +232,7 @@ backup_dir_before_replace() {
       echo "[错误] 备份目录校验为空，拒绝覆盖: $dst -> $bak_dst" >&2
       exit 1
     fi
+    LAST_BAK_DST="$bak_dst"
   else
     backup_file "$dst"
     rm -f "$dst"
@@ -238,7 +244,17 @@ copy_dir_clean() {
   local dst="$2"
   backup_dir_before_replace "$dst"
   mkdir -p "$(dirname "$dst")"
-  cp -R "${src%/}" "$dst"
+  if ! cp -R "${src%/}" "$dst"; then
+    if [ -n "${LAST_BAK_DST:-}" ] && [ -d "$LAST_BAK_DST" ]; then
+      safe_remove_target "$dst"
+      if mv "$LAST_BAK_DST" "$dst"; then
+        echo "[已回滚] 复制失败，已从备份自动恢复原目录: $dst" >&2
+      else
+        echo "[错误] 复制失败且自动回滚失败，原目录已保留在备份: $LAST_BAK_DST" >&2
+      fi
+    fi
+    return 1
+  fi
   find "$dst" \( -name "__pycache__" -o -name "*.pyc" -o -name ".DS_Store" \) -exec rm -rf {} + 2>/dev/null || true
 }
 
@@ -266,7 +282,7 @@ upsert_marker_block() {
   local end_tag="<!-- END: engineering-habits-core -->"
 
   if [ -n "$PY_BIN" ]; then
-    "$PY_BIN" - "$target" "$core_file" "$begin_tag" "$end_tag" <<'PYEOF'
+    PYTHONUTF8=1 "$PY_BIN" - "$target" "$core_file" "$begin_tag" "$end_tag" <<'PYEOF'
 import os, re, sys
 target, core_path, btag, etag = sys.argv[1:5]
 core = open(core_path, "r", encoding="utf-8").read().replace("\r\n", "\n").strip()
@@ -277,6 +293,9 @@ if os.path.exists(target):
     if re.search(pat, old):
         new = re.sub(pat, lambda _m: block, old)
         status = "UPDATED"
+    elif btag in old:
+        print(f"[错误] 目标文件存在未闭合的开始标记，拒绝改写: {target}", file=sys.stderr)
+        sys.exit(1)
     else:
         sep = (old.rstrip() + "\n\n") if old.strip() else ""
         new = sep + block
@@ -284,8 +303,10 @@ if os.path.exists(target):
 else:
     new = block
     status = "CREATED"
-with open(target, "w", encoding="utf-8", newline="\n") as f:
+tmp = f"{target}.tmp.{os.getpid()}"
+with open(tmp, "w", encoding="utf-8", newline="\n") as f:
     f.write(new)
+os.replace(tmp, target)
 print(status)
 PYEOF
   else
@@ -322,7 +343,9 @@ write_standalone_rule() {
   fi
   mkdir -p "$(dirname "$target")"
   [ -f "$target" ] && backup_file "$target"
-  cp "$CORE_RULE_FILE" "$target"
+  local tmp="${target}.tmp.$$"
+  cp "$CORE_RULE_FILE" "$tmp"
+  mv "$tmp" "$target"
   echo "WRITTEN"
 }
 
@@ -348,11 +371,16 @@ for sd in "${SKILL_TARGETS[@]}"; do
   echo "[已确认] 技能集 (${cnt} 个): $sd"
 done
 
-# 2. 仅在目标包含 Antigravity 时部署本体插件
+# 2. 仅在目标包含 Antigravity 时部署本体插件（从唯一源实时组装）
 if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
   PLUGIN_DST="$TARGET_HOME/.gemini/config/plugins/engineering-habits-kit"
   mkdir -p "$(dirname "$PLUGIN_DST")"
   copy_dir_clean "$PLUGIN_SRC" "$PLUGIN_DST"
+  mkdir -p "$PLUGIN_DST/mcp" "$PLUGIN_DST/assets"
+  copy_dir_clean "$SKILLS_SRC" "$PLUGIN_DST/skills"
+  cp "$REPO_ROOT/mcp/server.mjs" "$PLUGIN_DST/mcp/server.mjs"
+  cp "$CATALOG_FILE" "$PLUGIN_DST/assets/plugins-catalog.json"
+  cp "$AGENTS_MAP_FILE" "$PLUGIN_DST/assets/agents-map.json"
 
   NODE_BIN="$(command -v node || true)"
   if [ -n "$NODE_BIN" ]; then
@@ -378,7 +406,7 @@ if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
 }
 EOF
   fi
-  if [ -f "$PLUGIN_DST/plugin.json" ] && [ -f "$PLUGIN_DST/assets/plugins-panel.html" ]; then
+  if [ -f "$PLUGIN_DST/plugin.json" ] && [ -f "$PLUGIN_DST/mcp/server.mjs" ] && [ -f "$PLUGIN_DST/assets/plugins-catalog.json" ] && [ -f "$PLUGIN_DST/assets/agents-map.json" ] && [ -f "$PLUGIN_DST/assets/plugins-panel.html" ] && [ -f "$PLUGIN_DST/skills/cross-agent-rules-sync/SKILL.md" ]; then
     echo "[已确认] 本体必装插件: $PLUGIN_DST (Node=${NODE_BIN:-未检测到})"
   else
     echo "[已失败] 本体必装插件验证失败: $PLUGIN_DST"
@@ -448,6 +476,11 @@ if [ -n "$PLUGINS" ]; then
         continue
       fi
       IFS=$'\t' read -r dir_name repo pinned_ref pinned_commit <<< "$spec_line"
+      if ! [[ "$dir_name" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$dir_name" == *..* ]]; then
+        echo "[已失败] 选装插件 $pid: 非法目录名 $dir_name"
+        HAD_FAILURE=1
+        continue
+      fi
       dst_opt="$PLUGINS_BASE/$dir_name"
       if [ -d "$dst_opt/.git" ]; then
         if [ -n "$pinned_commit" ]; then
@@ -481,16 +514,20 @@ if [ -n "$PLUGINS" ]; then
           if [ -n "$pinned_commit" ]; then
             cur_sha="$(git -C "$dst_opt" rev-parse HEAD 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
             if [ "$cur_sha" = "$pinned_commit" ]; then
+              [ -n "$MIRROR_PREFIX" ] && git -C "$dst_opt" remote set-url origin "$repo" >/dev/null 2>&1 || true
               echo "[已确认] 选装插件 $pid 已安装并校验通过 (${pinned_ref:-${cur_sha:0:8}}): $dst_opt"
             else
-              echo "[已失败] 选装插件 $pid 提交 SHA 校验不一致（期望 ${pinned_commit:0:8}，实得 ${cur_sha:0:8}）"
+              safe_remove_target "$dst_opt"
+              echo "[已失败] 选装插件 $pid 提交 SHA 校验不一致（期望 ${pinned_commit:0:8}，实得 ${cur_sha:0:8}），已清理残留目录"
               HAD_FAILURE=1
             fi
           else
+            [ -n "$MIRROR_PREFIX" ] && git -C "$dst_opt" remote set-url origin "$repo" >/dev/null 2>&1 || true
             echo "[已确认] 选装插件 $pid 已安装: $dst_opt"
           fi
         else
-          echo "[已失败] 选装插件 $pid 拉取失败（可尝试 --mirror gh-proxy）"
+          safe_remove_target "$dst_opt"
+          echo "[已失败] 选装插件 $pid 拉取失败并已清理残留目录（可尝试 --mirror gh-proxy）"
           HAD_FAILURE=1
         fi
       fi

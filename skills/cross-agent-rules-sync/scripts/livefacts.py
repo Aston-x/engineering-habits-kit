@@ -143,7 +143,9 @@ def _proxy_state(cfg):
 
     proc_state = "未配置"
     proc_name = cfg.get("proxy_process")
-    if proc_name:
+    if proc_name and not re.match(r"^[A-Za-z0-9._-]+$", proc_name):
+        proc_state = "INVALID_NAME"
+    elif proc_name:
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             r = subprocess.run(
@@ -151,12 +153,16 @@ def _proxy_state(cfg):
                 capture_output=True, text=True, encoding="gbk", errors="replace",
                 timeout=10, creationflags=flags,
             )
-            lines = [ln.strip().split()[0].lower() for ln in (r.stdout or "").splitlines() if ln.strip()]
-            proc_state = "在" if proc_name.lower() in lines else "无"
+            if r.returncode != 0:
+                proc_state = f"UNKNOWN(rc={r.returncode})"
+            else:
+                lines = [ln.strip().split()[0].lower() for ln in (r.stdout or "").splitlines() if ln.strip()]
+                proc_state = "在" if proc_name.lower() in lines else "无"
         except Exception:
             proc_state = "UNKNOWN"
 
     tun = []
+    tun_err = ""
     kws = cfg.get("tun_keywords") or []
     pwsh = shutil.which("pwsh.exe") or shutil.which("pwsh")
     if kws and pwsh:
@@ -173,20 +179,26 @@ def _proxy_state(cfg):
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=15, creationflags=flags,
             )
-            tun = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]
+            if r.returncode != 0:
+                tun_err = f"UNKNOWN(rc={r.returncode})"
+            else:
+                tun = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]
         except Exception:
-            tun = []
+            tun_err = "UNKNOWN"
 
     if tun:
         verdict = "走代理(TUN 全局)"
+    elif tun_err:
+        verdict = "UNKNOWN(TUN查询失败)"
     elif enable == "1" and (listening == "是" or not port):
         verdict = "走代理(系统代理)"
     else:
         verdict = "直连"
 
+    tun_label = tun_err if tun_err else ("/".join(tun) if tun else "无")
     return (
         f"进程={proc_state} | ProxyEnable={enable} | 端口({port or '-'})={listening} | "
-        f"TUN={'/'.join(tun) if tun else '无'} | env={len(env_hits)} | 判定={verdict}"
+        f"TUN={tun_label} | env={len(env_hits)} | 判定={verdict}"
     )
 
 
@@ -197,8 +209,17 @@ def _default_model(cfg):
     try:
         with open(mp, "r", encoding="utf-8") as f:
             head = f.read(8192)
-        m = re.search(r'^\s*model\s*=\s*"([^"]+)"', head, re.M)
-        return m.group(1) if m else "未在配置中读到"
+        # 仅解析 TOML 顶层区域，忽略注释行与 [section] 节区内的同名键
+        for ln in head.splitlines():
+            st = ln.strip()
+            if not st or st.startswith("#"):
+                continue
+            if st.startswith("["):
+                break
+            m = re.match(r'^model\s*=\s*"([^"]+)"', st)
+            if m:
+                return m.group(1)
+        return "未在配置中读到"
     except Exception:
         return "UNKNOWN"
 

@@ -142,7 +142,7 @@ if (-not $IsAdmin -and -not $NoElevate -and -not $DryRun -and -not $LogFile) {
 }
 
 $TargetHome = if ($HomeOverride) { $HomeOverride } else { $env:USERPROFILE }
-$Timestamp = (Get-Date).ToString("yyyyMMdd-HHmmss")
+$Timestamp = (Get-Date).ToString("yyyyMMdd-HHmmss-fff") + "_$PID"
 $BackupRoot = Join-Path $TargetHome ".ai-habits-kit\backup\$Timestamp"
 $Script:Logs = New-Object System.Collections.Generic.List[string]
 $Script:HadFailure = $false
@@ -216,7 +216,7 @@ function Rotate-Backups {
     param([int]$Keep = 4)
     $base = Join-Path $TargetHome ".ai-habits-kit\backup"
     if (-not (Test-Path -LiteralPath $base -PathType Container)) { return }
-    $dirs = @(Get-ChildItem -LiteralPath $base -Directory -Force | Where-Object { $_.Name -match '^\d{8}-\d{6}$' } | Sort-Object Name -Descending)
+    $dirs = @(Get-ChildItem -LiteralPath $base -Directory -Force | Where-Object { $_.Name -match '^\d{8}-\d{6}' } | Sort-Object Name -Descending)
     if ($dirs.Count -le $Keep) { return }
     for ($i = $Keep; $i -lt $dirs.Count; $i++) {
         Remove-TreeNoFollow -Path $dirs[$i].FullName
@@ -269,7 +269,13 @@ function Copy-DirClean {
         }
     } catch {
         if ($backedUpPath -and (Test-Path -LiteralPath $backedUpPath)) {
-            Write-Log ("[提示] 覆盖失败，原目录已保留在备份: {0}" -f $backedUpPath)
+            try {
+                if (Test-Path -LiteralPath $Dst) { Remove-TreeNoFollow -Path $Dst }
+                Move-Item -LiteralPath $backedUpPath -Destination $Dst
+                Write-Log ("[已回滚] 覆盖失败，已从备份自动恢复原目录: {0}" -f $Dst)
+            } catch {
+                Write-Log ("[提示] 覆盖失败且自动回滚失败，原目录已保留在备份: {0}" -f $backedUpPath)
+            }
         }
         throw
     }
@@ -291,6 +297,8 @@ function Upsert-RuleMarkerBlock {
         $pattern = [regex]::Escape($beginTag) + "[\s\S]*?" + [regex]::Escape($endTag) + "\n?"
         if ($norm -match $pattern) {
             $updated = [regex]::Replace($norm, $pattern, [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $block })
+        } elseif ($norm -match [regex]::Escape($beginTag)) {
+            throw "目标文件存在未闭合的 BEGIN: engineering-habits-core 标记，拒绝追加重复受控块: $TargetPath"
         } else {
             $sep = if ($norm.Trim().Length -gt 0) { $norm.TrimEnd() + "`n`n" } else { "" }
             $updated = $sep + $block
@@ -377,7 +385,7 @@ try {
     $AgentsMap = Read-Utf8Safe -Path $AgentsMapPath | ConvertFrom-Json
     $CoreRuleText = Read-Utf8Safe -Path $CoreRulePath
 
-    Write-Log "=== 工程纪律与排障技能套件安装报告 ==="
+    Write-Log ("=== 工程纪律与排障技能套件安装报告 (v{0}) ===" -f $Catalog.version)
     Write-Log ("模式: {0} | 权限: {1} | 目标主目录: {2}" -f ($(if ($DryRun) { "DryRun 只读预览" } else { "执行安装" }), $(if ($IsAdmin) { "管理员提权模式" } else { "当前用户模式" }), $TargetHome))
 
     # 2. 按 agents-map.json 严格探测（空目录不会误判，不保底写入 .gemini）
@@ -470,10 +478,16 @@ try {
         Write-Log ("[{0}] 技能集 ({1} 个): {2}" -f ($(if ($okAll) { "已确认" } else { "已失败" }), $SkillFolders.Count, $sd))
     }
 
-    # 4. 仅在目标包含 Antigravity 时部署本体插件
+    # 4. 仅在目标包含 Antigravity 时部署本体插件（从单一源实时组装）
     if ($ShouldInstallAntigravityPlugin) {
         $PluginDst = Join-Path $TargetHome ".gemini\config\plugins\engineering-habits-kit"
         Copy-DirClean -Src $PluginSrc -Dst $PluginDst
+        Copy-DirClean -Src $SkillsSrc -Dst (Join-Path $PluginDst "skills")
+        [System.IO.Directory]::CreateDirectory((Join-Path $PluginDst "mcp")) | Out-Null
+        [System.IO.File]::Copy((Join-Path $RepoRoot "mcp\server.mjs"), (Join-Path $PluginDst "mcp\server.mjs"), $true)
+        [System.IO.Directory]::CreateDirectory((Join-Path $PluginDst "assets")) | Out-Null
+        [System.IO.File]::Copy($CatalogPath, (Join-Path $PluginDst "assets\plugins-catalog.json"), $true)
+        [System.IO.File]::Copy($AgentsMapPath, (Join-Path $PluginDst "assets\agents-map.json"), $true)
 
         $NodeBin = Resolve-NodePath
         $McpCfgPath = Join-Path $PluginDst "mcp_config.json"
@@ -490,7 +504,12 @@ try {
             Write-Utf8NoBomLf -Path $McpCfgPath -Text ($mcpJson + "`n")
         }
 
-        $VerifyPluginOk = (Test-Path -LiteralPath (Join-Path $PluginDst "plugin.json")) -and (Test-Path -LiteralPath (Join-Path $PluginDst "assets\plugins-panel.html"))
+        $VerifyPluginOk = (Test-Path -LiteralPath (Join-Path $PluginDst "plugin.json")) `
+            -and (Test-Path -LiteralPath (Join-Path $PluginDst "mcp\server.mjs")) `
+            -and (Test-Path -LiteralPath (Join-Path $PluginDst "assets\plugins-catalog.json")) `
+            -and (Test-Path -LiteralPath (Join-Path $PluginDst "assets\agents-map.json")) `
+            -and (Test-Path -LiteralPath (Join-Path $PluginDst "assets\plugins-panel.html")) `
+            -and (Test-Path -LiteralPath (Join-Path $PluginDst "skills\cross-agent-rules-sync\SKILL.md"))
         if (-not $VerifyPluginOk) { $Script:HadFailure = $true }
         Write-Log ("[{0}] 本体必装插件: {1} (Node={2})" -f ($(if ($VerifyPluginOk) { "已确认" } else { "已失败" }), $PluginDst, $(if ($NodeBin) { $NodeBin } else { "未检测到Node.js，弹窗需安装Node20+" })))
     } else {
@@ -604,18 +623,22 @@ try {
                         $outGit = & git.exe -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone --filter=blob:none --single-branch $cloneUrl $dstOpt 2>&1
                     }
                     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $dstOpt "plugin.json"))) {
+                        Remove-TreeNoFollow -Path $dstOpt
                         $Script:HadFailure = $true
-                        Write-Log ("[已失败] 选装插件 {0} 拉取失败 (rc={1}): {2}" -f $cid, $LASTEXITCODE, (($outGit -join " ").Trim()))
+                        Write-Log ("[已失败] 选装插件 {0} 拉取失败并已清理残留目录 (rc={1}): {2}" -f $cid, $LASTEXITCODE, (($outGit -join " ").Trim()))
                     } elseif ($pinnedCommit) {
                         $curShaOut = & git.exe -C $dstOpt rev-parse HEAD 2>&1
                         $curSha = if ($LASTEXITCODE -eq 0) { (($curShaOut -join "").Trim()).ToLowerInvariant() } else { "" }
                         if ($curSha -ne $pinnedCommit) {
+                            Remove-TreeNoFollow -Path $dstOpt
                             $Script:HadFailure = $true
-                            Write-Log ("[已失败] 选装插件 {0} 提交 SHA 校验不一致（期望 {1}，实得 {2}）" -f $cid, $pinnedCommit.Substring(0, 8), ($(if ($curSha) { $curSha.Substring(0, 8) } else { "空" })))
+                            Write-Log ("[已失败] 选装插件 {0} 提交 SHA 校验不一致（期望 {1}，实得 {2}），已清理残留目录" -f $cid, $pinnedCommit.Substring(0, 8), ($(if ($curSha) { $curSha.Substring(0, 8) } else { "空" })))
                         } else {
+                            if ($mirrorPrefix) { & git.exe -C $dstOpt remote set-url origin $spec.repoUrl 2>&1 | Out-Null }
                             Write-Log ("[已确认] 选装插件 {0} 已安装并校验通过 ({1}): {2}" -f $cid, ($(if ($pinnedRef) { $pinnedRef } else { $curSha.Substring(0, 8) })), $dstOpt)
                         }
                     } else {
+                        if ($mirrorPrefix) { & git.exe -C $dstOpt remote set-url origin $spec.repoUrl 2>&1 | Out-Null }
                         Write-Log ("[已确认] 选装插件 {0} 已安装: {1}" -f $cid, $dstOpt)
                     }
                 }

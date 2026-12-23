@@ -165,13 +165,16 @@ def check_entrypoints(root: Path, cfg: dict):
         ep_norm = _norm_ws(ep.read_text(encoding="utf-8"))
         if any(mk and mk in ep_norm for mk in foreign):
             continue
+        if "<!-- CORE-RULES-SYNC-BEGIN" in ep_norm and "<!-- CORE-RULES-SYNC-END -->" not in ep_norm:
+            errors.append(f"[受控块未闭合] {ep} 存在 BEGIN 但缺少 END")
+            continue
         if snip_norm not in ep_norm:
             errors.append(f"[红线漂移] {ep} 未匹配最新红线（{snip_sha}）")
     return errors, snip_sha
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.0 健康体检器")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.0.1 健康体检器")
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="规则根目录")
     parser.add_argument("--distill", action="store_true", help="同时执行 fail-closed 脱敏门禁")
     parser.add_argument("--strict", action="store_true", help="建议项也视为失败")
