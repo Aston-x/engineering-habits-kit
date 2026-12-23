@@ -1,54 +1,33 @@
 {
-  "_comment": "复制本文件为 config.json，把 <...> 占位换成你的真实路径。sync.py 与 health_check.py 从这里读所有路径。",
-
-  "rules_root": "<规则根目录，如 D:/ai-habits>",
-  "user_home": "<用户主目录，如 C:/Users/yourname>",
-  "tools_root": "<各 AI 工具安装父目录，如 D:/AI>",
-  "model_repo": "<本地模型存放处，如 D:/AI/Models>",
-  "system_drive": "C",
-
-  "_core_snippet_comment": "唯一核心红线注入源路径（相对于 rules_root 或绝对路径）与备份轮转上限。",
-  "core_snippet": "core_rules_snippet.md",
-  "symptom_index": "SYMPTOM-INDEX.md",
+  "_comment": "复制为 config.json 后填写本机真实路径。未配置或含 <...> 占位时，sync.py --check / health_check.py 仅做本地骨架只读自检。",
+  "rules_root": "<规则根目录>",
+  "backup_root": "<可选：外部备份目录，留空则使用 rules_root/_backup>",
   "max_backups": 4,
-
-  "_targets_comment": "全文型同步目标：{目标文件路径: kind}。多数人用指针/摘要，留空即可。",
+  "include_preferences": false,
+  "canary_target": "<可选：先验证的金丝雀入口路径>",
   "targets": {},
-
-  "_pointer_comment": "指针型目标：{目标文件路径: 指向的 00-INDEX.md 路径}。自动注入 core_rules_snippet.md。",
   "pointer_targets": {
-    "<用户主目录>/.gemini/GEMINI.md": "<规则根目录>/rules/00-INDEX.md",
-    "<用户主目录>/.config/opencode/AGENTS.md": "<规则根目录>/rules/00-INDEX.md"
+    "<目标入口路径>": "<规则根目录>/rules/00-INDEX.md"
   },
-
-  "_summary_comment": "摘要型目标：{源文件路径(在 summaries/下): 目标文件路径}。自动注入 core_rules_snippet.md 与活事实。",
-  "summary_sources": {
-    "<规则根目录>/summaries/agent.example.md": "<用户主目录>/.codex/AGENTS.md"
-  },
-
-  "_marker_comment": "受控区块目标：文件本身含用户独有记忆，sync.py 只更新 MARKER 之间的核心红线块，其余字节原样保留。",
+  "summary_sources": {},
   "marker_targets": [],
-
-  "_envtools_comment": "ENV-TOOLS.txt 用排除法从 rules/ 拼装，排除入口与元规则，确保新增文档自动纳入。",
-  "envtools_exclude_prefixes": ["00-", "01-", "02-", "16-"],
-
-  "_audit_comment": "审计额外源（除 rules/*.md + RULES.md 外要审计的文件）。占位符自动跳过。",
-  "audit_extra_sources": ["<规则根目录>/ENV-TOOLS.txt"],
-
-  "_health_comment": "health_check.py 预算配置（字节）。",
-  "health_check": {
-    "core_budget_bytes": 36000
+  "foreign_markers": [
+    "BEGIN: engineering-habits-core",
+    "managed-by-sync"
+  ],
+  "envtools_exclude_prefixes": ["00-", "topic."],
+  "audit_extra_sources": [],
+  "audit_ignore_prefixes": [],
+  "budgets": {
+    "snippet_max_lines": 35,
+    "index_route_max_rows": 10,
+    "module_max_lines": 80
   },
-
-  "_livefacts_comment": "活事实采集配置。",
   "livefacts": {
-    "disks": ["C", "D"],
+    "disks": ["<盘符或挂载点>"],
     "proxy_process": "<代理进程名，留空跳过>",
     "proxy_port": null,
     "tun_keywords": ["wintun", "tunnel"],
-    "model_config_path": "<用户主目录>/.codex/config.toml"
-  },
-
-  "_user_stub_comment": "USER.md 不存在时的骨架。留 null 则不创建。",
-  "user_stub_target": null
+    "model_config_path": "<可选模型配置文件路径>"
+  }
 }

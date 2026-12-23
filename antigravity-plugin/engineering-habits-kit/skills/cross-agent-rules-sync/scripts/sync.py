@@ -1,22 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""sync.py（参数化骨干版）—— 把单一权威规则源同步到各 AI 工具入口。
+"""单一源同步器（sync.py）。
 
 特性：
-  - 所有本机路径与目标从同目录 config.json 读取，零硬编码。
-  - 单一核心红线源（core_rules_snippet.md）统一注入指针、摘要与受控区块入口。
-  - 受控区块同步（marker_targets）：只更新 MARKER 之间的红线块，保留目标文件原有内容。
-  - 备份自动轮转（max_backups，默认保留最近 4 次时间戳快照 + last 恢复指针）。
-  - 前置引用审计（包含 rules/、RULES.md、core_rules_snippet.md、SYMPTOM-INDEX.md）。
-
-用法：
-  python sync.py              # 同步（前置审计 + 备份轮转）
-  python sync.py --no-audit   # 跳过前置引用审计（仅应急）
-  python sync.py --check      # 检查本地源覆盖率、核心红线与各目标同步状态
-  python sync.py --audit      # 校验规则引用有效性
-  python sync.py --restore    # 从最近一次备份（_backup/last）恢复
+  - 单一受控标记 + foreign_markers 跨体系互斥跳过。
+  - 支持 --canary 先推金丝雀入口，支持 backup_root 外置重定向保护系统盘，backup_targets 去重。
+  - 自动生成 INDEX-DIGEST.md（替代手维护的第二份速查表）与 ENV-TOOLS.txt（计入 written 统计）。
+  - 原子写（tmp + os.replace）、统一 strip_volatile()、前置 audit_refs 审计、一键 --restore。
 """
 
+import argparse
 import datetime
 import glob
 import hashlib
@@ -30,133 +23,46 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(HERE, "config.json")
-
-MARKER_HEAD = "<!-- CORE-RULES-SYNC-BEGIN（由 sync.py 维护，勿手改此块） -->"
-MARKER_TAIL = "<!-- CORE-RULES-SYNC-END -->"
-
-
-def _resolve_path(base, val, default_name):
-    if not val or str(val).startswith("<"):
-        return os.path.join(base, default_name)
-    return val if os.path.isabs(val) else os.path.join(base, val)
-
-
-def _default_rules_root():
-    if os.path.isdir(os.path.join(HERE, "rules")):
-        return HERE
-    res_dir = os.path.join(os.path.dirname(HERE), "resources")
-    if os.path.isdir(os.path.join(res_dir, "rules")):
-        return res_dir
-    return HERE
-
-
-def load_config(allow_fallback=False):
-    """从同目录 config.json 读取配置；只读自检允许回退到脚本所在目录或 ../resources。"""
-    if not os.path.exists(CONFIG_PATH):
-        if allow_fallback:
-            return {
-                "rules_root": _default_rules_root(),
-                "core_snippet": "core_rules_snippet.md",
-                "symptom_index": "SYMPTOM-INDEX.md",
-                "max_backups": 4,
-                "targets": {},
-                "pointer_targets": {},
-                "summary_sources": {},
-                "marker_targets": [],
-                "envtools_exclude_prefixes": ["00-", "01-", "02-", "16-"],
-                "audit_extra_sources": [],
-                "user_stub_target": None,
-                "_fallback_mode": True,
-            }
-        sys.exit(
-            "[错误] 找不到配置文件: %s\n"
-            "请复制 config.example.json 为 config.json，填入你的真实路径后重试。"
-            % CONFIG_PATH
-        )
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        cfg = json.load(f)
-    r = cfg.get("rules_root")
-    if not r or str(r).startswith("<"):
-        if allow_fallback:
-            cfg["rules_root"] = _default_rules_root()
-            cfg["_fallback_mode"] = True
-        else:
-            sys.exit("[错误] config.json 里 rules_root 未填写（当前值=%r）。" % (r,))
-    return cfg
-
-
-_READONLY_MODE = any(flag in sys.argv[1:] for flag in ("--check", "--audit"))
-CFG = load_config(allow_fallback=_READONLY_MODE)
-BASE = CFG["rules_root"]
-RULES = os.path.join(BASE, "RULES.md")
-RULES_DIR = os.path.join(BASE, "rules")
-INDEX = os.path.join(RULES_DIR, "00-INDEX.md")
-CORE_SNIPPET = _resolve_path(BASE, CFG.get("core_snippet"), "core_rules_snippet.md")
-SYMPTOM_INDEX = _resolve_path(BASE, CFG.get("symptom_index"), "SYMPTOM-INDEX.md")
-ENVTOOLS = os.path.join(BASE, "ENV-TOOLS.txt")
-BACKUP_DIR = os.path.join(BASE, "_backup")
-MAX_BACKUPS = int(CFG.get("max_backups", 4) or 4)
-
-ENVTOOLS_EXCLUDE = tuple(CFG.get("envtools_exclude_prefixes", ["00-", "01-", "02-", "16-"]))
-
-TARGETS = {k: v for k, v in CFG.get("targets", {}).items() if not k.startswith("_") and not k.startswith("<")}
-POINTER_TARGETS = {
-    k: v for k, v in CFG.get("pointer_targets", {}).items()
-    if not k.startswith("_") and not k.startswith("<")
-}
-SUMMARY_TARGETS = {
-    k: v for k, v in CFG.get("summary_sources", {}).items()
-    if not k.startswith("_") and not k.startswith("<")
-}
-MARKER_TARGETS = [
-    p for p in CFG.get("marker_targets", [])
-    if isinstance(p, str) and p.strip() and not p.startswith("<")
-]
-
-USER_STUB_TARGET = CFG.get("user_stub_target")
-if USER_STUB_TARGET and str(USER_STUB_TARGET).startswith("<"):
-    USER_STUB_TARGET = None
-
-GENERATED_BANNER = """<!-- ============================================================
-     本文件由 {sync} 自动生成，请勿直接编辑。
-     要改规则 -> 改 {rules_dir} 对应文档（+ core_rules_snippet.md / RULES.md）-> 运行 python {sync}
-     生成时间：{ts}
-     ============================================================ -->
-""".format(sync=os.path.join(HERE, "sync.py"), rules_dir=RULES_DIR, ts="{ts}")
-
-USER_STUB = """---
-summary: "User profile record"
-read_when:
-  - Bootstrapping a workspace manually
----
-
-# USER.md - About Your Human
-
-_本文件描述稳定事实（身份/风格/偏好），不随规则变动。_
-_规则类内容见 {rules}。_
-""".format(rules=RULES)
-
+_CAND_ROOT = os.path.dirname(HERE)
+DEFAULT_ROOT = (
+    os.path.join(_CAND_ROOT, "resources")
+    if (not os.path.isdir(os.path.join(_CAND_ROOT, "rules")) and os.path.isdir(os.path.join(_CAND_ROOT, "resources", "rules")))
+    else _CAND_ROOT
+)
 sys.path.insert(0, HERE)
 import audit_refs  # noqa: E402
 import livefacts  # noqa: E402
 
-
-def sha256_of(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 16), b""):
-            h.update(chunk)
-    return h.hexdigest()
+MARKER_HEAD = "<!-- CORE-RULES-SYNC-BEGIN -->"
+MARKER_TAIL = "<!-- CORE-RULES-SYNC-END -->"
+SNAPSHOT_HEAD = "<!-- LIVE-SNAPSHOT-BEGIN -->"
+SNAPSHOT_TAIL = "<!-- LIVE-SNAPSHOT-END -->"
+GEN_TIME_PREFIX = "生成时间："
 
 
-def read_utf8(path):
+def _is_placeholder(val):
+    s = str(val).strip()
+    return (not s) or s.startswith("<")
+
+
+def load_config(root):
+    cfg_p = os.path.join(root, "config.json")
+    if not os.path.isfile(cfg_p):
+        return {"_fallback": True, "rules_root": root}
+    with open(cfg_p, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    if _is_placeholder(cfg.get("rules_root", "")):
+        cfg["rules_root"] = root
+        cfg["_fallback"] = True
+    return cfg
+
+
+def _read_utf8(path):
     with open(path, "r", encoding="utf-8") as f:
-        return f.read()
+        return f.read().replace("\r\n", "\n")
 
 
-def write_utf8(path, text):
-    """原子写：先写临时文件再替换，统一 LF。"""
+def _write_atomic(path, text):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".sync-tmp"
     clean = text.replace("\r\n", "\n")
@@ -165,428 +71,406 @@ def write_utf8(path, text):
     os.replace(tmp, path)
 
 
-def banner():
-    return GENERATED_BANNER.replace("{ts}", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-
-
-def load_core_snippet(required=True):
-    if not os.path.exists(CORE_SNIPPET):
-        if required:
-            sys.exit("[错误] 找不到核心红线源: %s" % CORE_SNIPPET)
-        return ""
-    return read_utf8(CORE_SNIPPET).replace("\r\n", "\n").strip()
-
-
-def load_rules_docs():
-    if not os.path.isdir(RULES_DIR):
-        sys.exit("[错误] 找不到权威源文档组: %s" % RULES_DIR)
-    docs = []
-    for path in sorted(glob.glob(os.path.join(RULES_DIR, "*.md"))):
-        docs.append((os.path.basename(path), read_utf8(path)))
-    if not docs:
-        sys.exit("[错误] %s 下没有 .md 文档" % RULES_DIR)
-    return docs
-
-
-def load_sources():
-    if not os.path.exists(RULES):
-        sys.exit("[错误] 找不到输入文件: %s（须保留速查表）" % RULES)
-    docs = load_rules_docs()
-    return "\n\n".join(t for _, t in docs)
-
-
-ENV_HEADER = """========================================================================
-环境与工具调用规则 —— 环境与工具清单（ENV-TOOLS）
-来源：rules/ 文档拼装（排除入口与元规则，**由 sync.py 自动生成，不要手改**）
-性质：参考清单，**不注入**任何工具，按需读取
-纪律速查：%s；入口路由：%s
-生成时间：{ts}
-========================================================================
-"""
-
-
-def env_body():
-    docs = load_rules_docs()
-    segs = [t for name, t in docs if not name.startswith(ENVTOOLS_EXCLUDE)]
-    seg = "\n\n".join(s.rstrip() for s in segs) if segs else "（当前仅包含通用骨架，尚未添加专项/环境工具文档）"
-    head = ENV_HEADER.format(RULES, INDEX, ts="{ts}")
-    head = head.replace("{ts}", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-    return head + "\n\n" + seg + "\n\n文件结束\n"
-
-
-def body_for(kind, full_text):
-    if kind == "rules":
-        return banner() + "\n" + full_text.rstrip() + "\n"
-    raise ValueError("未知目标类型: %s" % kind)
-
-
-def pointer_body(index_path):
-    """指针模式：入口路由 + 唯一核心红线注入块。"""
-    snippet = load_core_snippet(required=False)
-    snippet_section = (snippet + "\n\n") if snippet else ""
-    return (
-        "<!-- 本文件由 sync.py 生成（指针模式）。不要手改。 -->\n"
-        "# 本机规则索引\n\n"
-        "入口路由见：**{p}**\n\n"
-        "{snippet}"
-        "【按需读】rules/ 文档组（{rules_dir}）：\n"
-        "01-纪律（每轮必读）｜02-硬约束（每轮必读）｜其余按 00-INDEX.md 路由按需读。\n"
-        "遇到报错先查：{symptom}\n\n"
-        "【规则维护】只改 rules/（或 core_rules_snippet.md）+ 同步 RULES.md，"
-        "然后运行 `python {sync}`。\n"
-    ).format(
-        p=index_path,
-        snippet=snippet_section,
-        rules_dir=RULES_DIR,
-        symptom=SYMPTOM_INDEX,
-        sync=os.path.join(HERE, "sync.py"),
-    )
-
-
-def apply_marker_block(existing, snippet):
-    """在保留原有内容的前提下，仅更新受控 MARKER 区块内的核心红线。"""
-    block = "%s\n%s\n%s\n" % (MARKER_HEAD, snippet.strip(), MARKER_TAIL)
-    norm = existing.replace("\r\n", "\n")
-    pat = re.escape(MARKER_HEAD) + r"[\s\S]*?" + re.escape(MARKER_TAIL) + r"\n?"
-    if re.search(pat, norm):
-        return re.sub(pat, lambda _m: block, norm, count=1)
-    sep = (norm.rstrip() + "\n\n") if norm.strip() else ""
-    return sep + block
-
-
-SUMMARY_BANNER = """<!-- ============================================================
-     本文件由 sync.py 从 {src} 生成，请勿直接编辑。
-     要改 -> 改源文件 {src} -> 运行 python {sync}
-     生成时间：{ts}
-     ============================================================ -->
-"""
-
-SNAPSHOT_HEAD = "<!-- ===== LIVE-SNAPSHOT 开始（每次同步采集，不参与一致性比对） ===== -->"
-SNAPSHOT_TAIL = "<!-- ===== LIVE-SNAPSHOT 结束 ===== -->"
-
-
-def snapshot_block(facts):
-    return "\n".join([
-        "",
-        SNAPSHOT_HEAD,
-        "## 本机运行时快照（同步时采集，勿手写）",
-        "",
-        "- 磁盘：%s" % facts.get("磁盘剩余", "未测"),
-        "- 内存：%s" % facts.get("内存", "未测"),
-        "- 默认模型：%s" % facts.get("默认模型", "未测"),
-        "- 代理：%s" % facts.get("代理状态", "未测"),
-        "- 最后核对：%s" % facts.get("核对日期", "未测"),
-        SNAPSHOT_TAIL,
-        "",
-    ])
+def _sha16(text):
+    return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:16]
 
 
 def strip_volatile(text):
-    lines = text.splitlines()
-    out, skip = [], False
-    for line in lines:
-        if line.strip() == SNAPSHOT_HEAD:
+    """统一剥离时间戳行与实时快照块，供 --check 与跳过写入共用。"""
+    out = []
+    skip = False
+    for line in text.replace("\r\n", "\n").splitlines():
+        st = line.strip()
+        if st == SNAPSHOT_HEAD:
             skip = True
             continue
-        if line.strip() == SNAPSHOT_TAIL:
+        if st == SNAPSHOT_TAIL:
             skip = False
             continue
-        if skip or line.startswith("     生成时间：") or line.startswith("生成时间："):
+        if skip or st.startswith(GEN_TIME_PREFIX):
             continue
         out.append(line)
     return "\n".join(out)
 
 
-def summary_body(src_path):
-    src = read_utf8(src_path)
-    body = livefacts.render(src).replace("\r\n", "\n").rstrip()
-    snippet = load_core_snippet(required=False)
-    if snippet:
-        if "{{CORE_SNIPPET}}" in body:
-            body = body.replace("{{CORE_SNIPPET}}", snippet)
-        elif snippet not in body:
-            body = snippet + "\n\n" + body
-    b = SUMMARY_BANNER.format(src=src_path, sync=os.path.join(HERE, "sync.py"), ts="{ts}")
-    b = b.replace("{ts}", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-    return b + "\n" + body + "\n" + snapshot_block(livefacts.collect())
+def _load_snippet(root, cfg):
+    sp = os.path.join(root, "core_rules_snippet.md")
+    if not os.path.isfile(sp):
+        sys.exit(f"[错误] 缺少核心底线源: {sp}")
+    raw = _read_utf8(sp).strip()
+    if cfg.get("include_preferences"):
+        pref = os.path.join(root, "preferences.md")
+        if os.path.isfile(pref):
+            pref_body = _read_utf8(pref).strip()
+            if pref_body:
+                if MARKER_TAIL in raw:
+                    raw = raw.replace(MARKER_TAIL, "\n" + pref_body + "\n" + MARKER_TAIL, 1)
+                else:
+                    raw = raw + "\n\n" + pref_body
+    return raw
 
 
-def _prune_backups(keep=MAX_BACKUPS):
-    """仅保留最近 keep 个 YYYYMMDD-HHMMSS 时间戳备份目录（不动 last）。"""
-    if not os.path.isdir(BACKUP_DIR):
+def _load_rules_docs(root):
+    rdir = os.path.join(root, "rules")
+    if not os.path.isdir(rdir):
+        sys.exit(f"[错误] 缺少 rules 目录: {rdir}")
+    docs = []
+    for p in sorted(glob.glob(os.path.join(rdir, "*.md"))):
+        docs.append((os.path.basename(p), _read_utf8(p)))
+    if not docs:
+        sys.exit(f"[错误] {rdir} 下无 .md 文件")
+    return docs
+
+
+def _has_foreign_marker(text, foreign_markers):
+    for mk in foreign_markers:
+        if mk and mk in text:
+            return True
+    return False
+
+
+def apply_marker_block(existing, snippet):
+    block = snippet.strip()
+    if not block.startswith(MARKER_HEAD):
+        block = f"{MARKER_HEAD}\n{block}\n{MARKER_TAIL}"
+    block = block + "\n"
+    norm = existing.replace("\r\n", "\n")
+    # 兼容一次性迁移旧版带中文备注的受控块标记头，避免插入双份核心底线
+    pat = re.compile(r"<!--\s*CORE-RULES-SYNC-BEGIN(?:（[^）]*）)?\s*-->[\s\S]*?<!--\s*CORE-RULES-SYNC-END\s*-->\n?")
+    if pat.search(norm):
+        return pat.sub(lambda _m: block, norm, count=1)
+    sep = (norm.rstrip() + "\n\n") if norm.strip() else ""
+    return sep + block
+
+
+def build_digest(root, docs, snippet):
+    """从权威源标题自动生成 INDEX-DIGEST.md，消灭手工维护的第二份速查表。"""
+    ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    lines = [
+        "# 规则速查索引（INDEX-DIGEST，自动生成，勿手改）",
+        "",
+        f"{GEN_TIME_PREFIX}{ts}",
+        f"核心底线哈希：{_sha16(snippet)}",
+        "",
+        "## 文档与章节清单",
+        "",
+        "| 文件 | 章节标题 |",
+        "| :--- | :--- |",
+    ]
+    for name, txt in docs:
+        heads = [
+            re.sub(r"\s*\{#[^}]+\}\s*$", "", ln.lstrip("#").strip())
+            for ln in txt.splitlines()
+            if ln.startswith("## ")
+        ]
+        lines.append(f"| `{name}` | {' / '.join(heads) if heads else '-'} |")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def build_envtools(root, docs, exclude_prefixes):
+    ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    segs = [t.rstrip() for name, t in docs if not name.startswith(tuple(exclude_prefixes))]
+    head = (
+        "========================================================================\n"
+        "参考清单（ENV-TOOLS，由 sync.py 自动拼装，勿手改，不注入宿主）\n"
+        f"来源：{os.path.join(root, 'rules')}\n"
+        f"{GEN_TIME_PREFIX}{ts}\n"
+        "========================================================================\n\n"
+    )
+    return head + ("\n\n".join(segs) if segs else "（暂无按需拼装模块）") + "\n"
+
+
+def build_pointer(root, index_path, snippet):
+    ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return (
+        "<!-- 本文件由 sync.py 自动生成（指针模式），勿手改。 -->\n"
+        f"{GEN_TIME_PREFIX}{ts}\n"
+        f"入口路由：{index_path}\n"
+        f"症状索引：{os.path.join(root, 'SYMPTOM-INDEX.md')}\n\n"
+        f"{snippet}\n"
+    )
+
+
+def build_summary(root, src_path, snippet):
+    ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    facts = livefacts.collect(root=root)
+    body = livefacts.render(_read_utf8(src_path), facts=facts, root=root).rstrip()
+    snap = "\n".join([
+        SNAPSHOT_HEAD,
+        "## 运行时快照（同步时现采）",
+        f"- 磁盘：{facts.get('磁盘剩余', '未测')}",
+        f"- 内存：{facts.get('内存', '未测')}",
+        f"- 代理：{facts.get('代理状态', '未测')}",
+        f"- 核对：{facts.get('核对日期', '未测')}",
+        SNAPSHOT_TAIL,
+    ])
+    return f"<!-- 由 sync.py 生成，勿手改。 -->\n{GEN_TIME_PREFIX}{ts}\n\n{snippet}\n\n{body}\n\n{snap}\n"
+
+
+def _prune_backups(backup_dir, keep):
+    if not os.path.isdir(backup_dir):
         return 0
     ts_dirs = sorted(
-        (n for n in os.listdir(BACKUP_DIR)
-         if re.fullmatch(r"\d{8}-\d{6}", n) and os.path.isdir(os.path.join(BACKUP_DIR, n))),
+        (n for n in os.listdir(backup_dir) if re.fullmatch(r"\d{8}-\d{6}", n) and os.path.isdir(os.path.join(backup_dir, n))),
         reverse=True,
     )
     removed = 0
-    for old_name in ts_dirs[keep:]:
-        old_path = os.path.join(BACKUP_DIR, old_name)
-        shutil.rmtree(old_path, ignore_errors=True)
-        if not os.path.exists(old_path):
+    for name in ts_dirs[keep:]:
+        p = os.path.join(backup_dir, name)
+        shutil.rmtree(p, ignore_errors=True)
+        if not os.path.exists(p):
             removed += 1
     return removed
 
 
-def cmd_check(full_text):
-    if CFG.get("_fallback_mode"):
-        print("[提示] 未找到有效 config.json，当前仅检查本地规则源目录：%s\n" % BASE)
-    docs = load_rules_docs()
-    print("权威源（rules 文档组 %d 份）：" % len(docs))
-    for name, text in docs:
-        print("  %-26s %6d 字符" % (name, len(text)))
+def _backup_dir_for(root, cfg):
+    br = str(cfg.get("backup_root", "")).strip()
+    if br and not _is_placeholder(br):
+        return br
+    return os.path.join(root, "_backup")
 
-    ok_meta = True
-    print("核心配套文件：")
-    for label, fp in (("RULES.md", RULES), ("core_rules_snippet.md", CORE_SNIPPET), ("SYMPTOM-INDEX.md", SYMPTOM_INDEX)):
-        if os.path.exists(fp) and os.path.getsize(fp) > 0:
-            print("  [OK]   %-24s %6d B  sha256=%s" % (label, os.path.getsize(fp), sha256_of(fp)[:16]))
+
+def _filter_targets(cfg, key):
+    raw = cfg.get(key, {})
+    return {k: v for k, v in raw.items() if not _is_placeholder(k)}
+
+
+def _filter_list(cfg, key):
+    return [x for x in cfg.get(key, []) if isinstance(x, str) and not _is_placeholder(x)]
+
+
+def cmd_check(root, cfg):
+    docs = _load_rules_docs(root)
+    snippet = _load_snippet(root, cfg)
+    print(f"权威源（{len(docs)} 份）| core_snippet={_sha16(snippet)}")
+    idx_p = os.path.join(root, "rules", "00-INDEX.md")
+    ok = True
+    if not os.path.isfile(idx_p):
+        print(f"  [缺失] {idx_p}")
+        return 1
+    idx_txt = _read_utf8(idx_p)
+    for name, _ in docs:
+        if name in ("00-INDEX.md", "topic.example.md"):
+            continue
+        if name not in idx_txt:
+            print(f"  [警告] {name} 未出现在 00-INDEX.md 路由表")
+            ok = False
+
+    if cfg.get("_fallback"):
+        print("模式：纯原始骨架本地自检（无有效 config.json，未比对外部宿主入口）")
+        print("结论：" + ("骨架结构完好" if ok else "存在路由缺失"))
+        return 0 if ok else 1
+
+    pointers = _filter_targets(cfg, "pointer_targets")
+    summaries = _filter_targets(cfg, "summary_sources")
+    markers = _filter_list(cfg, "marker_targets")
+    exclude = cfg.get("envtools_exclude_prefixes", ["00-", "topic."])
+
+    for target, idx_ref in pointers.items():
+        want = build_pointer(root, idx_ref, snippet)
+        if not os.path.isfile(target) or strip_volatile(_read_utf8(target)) != strip_volatile(want):
+            print(f"  [不一致·指针] {target}")
+            ok = False
         else:
-            print("  [缺失] %-24s %s" % (label, fp))
-            ok_meta = False
+            print(f"  [已同步·指针] {target}")
 
-    print("\nINDEX 自检：")
-    ok_index = True
-    if not os.path.exists(INDEX):
-        print("  [缺失] %s" % INDEX)
-        ok_index = False
-    else:
-        idx = read_utf8(INDEX)
-        for name, text in docs:
-            if name == "00-INDEX.md":
-                continue
-            if name not in idx:
-                print("  [警告] %s 未出现在 00-INDEX.md 路由表里" % name)
-                ok_index = False
-            if len(text) > 60000:
-                print("  [警告] %s %d 字符，超出单文档预算（6 万）" % (name, len(text)))
-                ok_index = False
-        if ok_index:
-            print("  [OK] 路由表覆盖全部文档，单文档体量在预算内")
-
-    if CFG.get("_fallback_mode"):
-        ok_all = ok_index and ok_meta
-        print("\n结论：%s（本地只读自检模式）" % ("骨干结构完好" if ok_all else "存在缺失或索引警告"))
-        return 0 if ok_all else 1
-
-    print("\n各工具副本状态：")
-    ok = ok_meta
-    snippet = load_core_snippet(required=False)
-    for target, kind in TARGETS.items():
-        want = body_for(kind, full_text)
-        if not os.path.exists(target):
-            print("  [缺失] %s" % target)
-            ok = False
-        elif strip_volatile(read_utf8(target)) == strip_volatile(want):
-            print("  [已同步] %s" % target)
-        else:
-            print("  [不一致] %s" % target)
-            ok = False
-    for target, txtpath in POINTER_TARGETS.items():
-        want = pointer_body(txtpath)
-        if not os.path.exists(target):
-            print("  [缺失·指针] %s" % target)
-            ok = False
-        elif read_utf8(target) == want:
-            print("  [已同步·指针] %s" % target)
-        else:
-            print("  [不一致·指针] %s" % target)
-            ok = False
-    want_env = env_body()
-    if not os.path.exists(ENVTOOLS):
-        print("  [缺失·切片] %s" % ENVTOOLS)
-        ok = False
-    elif strip_volatile(read_utf8(ENVTOOLS)) == strip_volatile(want_env):
-        print("  [已同步·切片] %s" % ENVTOOLS)
-    else:
-        print("  [不一致·切片] %s" % ENVTOOLS)
-        ok = False
-    for src, target in SUMMARY_TARGETS.items():
-        if not os.path.exists(src):
-            print("  [缺失·源] %s" % src)
+    for src, target in summaries.items():
+        if not os.path.isfile(src):
+            print(f"  [缺失·摘要源] {src}")
             ok = False
             continue
-        want = summary_body(src)
-        if not os.path.exists(target):
-            print("  [缺失·摘要] %s" % target)
+        want = build_summary(root, src, snippet)
+        if not os.path.isfile(target) or strip_volatile(_read_utf8(target)) != strip_volatile(want):
+            print(f"  [不一致·摘要] {target}")
             ok = False
-        elif strip_volatile(read_utf8(target)) == strip_volatile(want):
-            print("  [已同步·摘要] %s" % target)
         else:
-            print("  [不一致·摘要] %s" % target)
-            ok = False
-    for target in MARKER_TARGETS:
-        if not os.path.exists(target):
-            print("  [缺失·受控块] %s" % target)
+            print(f"  [已同步·摘要] {target}")
+
+    for target in markers:
+        if not os.path.isfile(target):
+            print(f"  [缺失·受控块] {target}")
             ok = False
             continue
-        cur = read_utf8(target)
+        cur = _read_utf8(target)
         want = apply_marker_block(cur, snippet)
-        if cur.replace("\r\n", "\n") == want:
-            print("  [已同步·受控块] %s" % target)
-        else:
-            print("  [不一致·受控块] %s" % target)
+        if cur != want:
+            print(f"  [不一致·受控块] {target}")
             ok = False
+        else:
+            print(f"  [已同步·受控块] {target}")
 
-    if os.path.exists(os.path.join(BACKUP_DIR, "last")):
-        print("\n最近一次备份：%s" % os.path.join(BACKUP_DIR, "last"))
-    print("\n结论：%s" % ("全部已同步" if (ok and ok_index) else "存在差异，建议运行 python sync.py"))
-    return 0 if (ok and ok_index) else 1
+    for label, path, want in (
+        ("INDEX-DIGEST.md", os.path.join(root, "INDEX-DIGEST.md"), build_digest(root, docs, snippet)),
+        ("ENV-TOOLS.txt", os.path.join(root, "ENV-TOOLS.txt"), build_envtools(root, docs, exclude)),
+    ):
+        if not os.path.isfile(path) or strip_volatile(_read_utf8(path)) != strip_volatile(want):
+            print(f"  [不一致·生成物] {label}")
+            ok = False
+        else:
+            print(f"  [已同步·生成物] {label}")
+
+    print("结论：" + ("全部已同步" if ok else "存在漂移，请运行 sync.py"))
+    return 0 if ok else 1
 
 
-def cmd_sync(full_text, skip_audit=False):
-    snippet = load_core_snippet(required=True)
+def cmd_sync(root, cfg, canary=False, skip_audit=False):
+    if cfg.get("_fallback"):
+        print("[错误] 尚未配置有效 config.json，拒绝同步至外部宿主。请先复制 config.example.json 为 config.json。")
+        return 1
+
     if not skip_audit:
-        print("=== 同步前引用审计 ===")
-        srcs = [os.path.join(RULES_DIR, n) for n, _ in load_rules_docs()] + [RULES]
-        for extra in (CORE_SNIPPET, SYMPTOM_INDEX):
-            if os.path.exists(extra):
-                srcs.append(extra)
-        srcs += [s for s in CFG.get("audit_extra_sources", []) if not str(s).startswith("<") and os.path.exists(s)]
-        if audit_refs.audit(sources=srcs, quiet=True) != 0:
-            print("[拒绝写入] 规则里有失效引用——按 O4b 先修规则，或应急用 --no-audit")
+        rc = audit_refs.audit(root=root, quiet=True)
+        if rc != 0:
+            print(f"[拒绝写入] 引用审计未通过（exit={rc}），请先修复失效引用。")
             return 1
-        print("审计通过，开始同步。\n")
+
+    docs = _load_rules_docs(root)
+    snippet = _load_snippet(root, cfg)
+    foreign = cfg.get("foreign_markers", [])
+    exclude = cfg.get("envtools_exclude_prefixes", ["00-", "topic."])
+    keep = int(cfg.get("max_backups", 4) or 4)
+    backup_dir = _backup_dir_for(root, cfg)
+
+    pointers = _filter_targets(cfg, "pointer_targets")
+    summaries = _filter_targets(cfg, "summary_sources")
+    markers = _filter_list(cfg, "marker_targets")
+
+    if canary:
+        ct = str(cfg.get("canary_target", "")).strip()
+        if not ct or _is_placeholder(ct):
+            print("[错误] --canary 需先在 config.json 设置 canary_target。")
+            return 1
+        pointers = {k: v for k, v in pointers.items() if os.path.abspath(k) == os.path.abspath(ct)}
+        summaries = {k: v for k, v in summaries.items() if os.path.abspath(v) == os.path.abspath(ct)}
+        markers = [m for m in markers if os.path.abspath(m) == os.path.abspath(ct)]
+        if not pointers and not summaries and not markers:
+            print(f"[错误] canary_target ({ct}) 不在任何目标清单中。")
+            return 1
+
+    # 去重备份清单
+    digest_p = os.path.join(root, "INDEX-DIGEST.md")
+    env_p = os.path.join(root, "ENV-TOOLS.txt")
+    dedup_backup = []
+    seen_p = set()
+    for p in list(pointers.keys()) + list(summaries.values()) + markers + [digest_p, env_p]:
+        ap = os.path.abspath(p)
+        if ap not in seen_p:
+            seen_p.add(ap)
+            dedup_backup.append(p)
 
     ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    bdir = os.path.join(BACKUP_DIR, ts)
+    bdir = os.path.join(backup_dir, ts)
     os.makedirs(bdir, exist_ok=True)
-    print("备份目录：%s" % bdir)
-
-    backup_targets = (
-        list(TARGETS.keys())
-        + list(POINTER_TARGETS.keys())
-        + list(SUMMARY_TARGETS.values())
-        + list(MARKER_TARGETS)
-        + [t for t in [USER_STUB_TARGET, ENVTOOLS] if t]
-    )
-
     manifest = []
-    for i, target in enumerate(backup_targets):
-        if not target or not os.path.exists(target):
-            continue
-        flat = "%02d__%s" % (i, os.path.basename(target))
-        shutil.copy2(target, os.path.join(bdir, flat))
-        manifest.append({"backup_name": flat, "original_path": target, "bytes": os.path.getsize(target)})
-    with open(os.path.join(bdir, "manifest.json"), "w", encoding="utf-8") as f:
-        json.dump({"created": ts, "files": manifest}, f, ensure_ascii=False, indent=2)
-    print("已备份 %d 个文件（含 manifest.json）" % len(manifest))
+    for i, target in enumerate(dedup_backup):
+        if os.path.isfile(target):
+            flat = f"{i:02d}__{os.path.basename(target)}"
+            shutil.copy2(target, os.path.join(bdir, flat))
+            manifest.append({"backup_name": flat, "original_path": target, "bytes": os.path.getsize(target)})
+    _write_atomic(os.path.join(bdir, "manifest.json"), json.dumps({"created": ts, "files": manifest}, ensure_ascii=False, indent=2) + "\n")
 
-    last = os.path.join(BACKUP_DIR, "last")
-    if os.path.exists(last):
-        shutil.rmtree(last, ignore_errors=True)
-    shutil.copytree(bdir, last)
-
-    pruned = _prune_backups(MAX_BACKUPS)
-    if pruned:
-        print("  [轮转] 已清理 %d 个过期备份（保留最近 %d 次 + last）" % (pruned, MAX_BACKUPS))
+    last_dir = os.path.join(backup_dir, "last")
+    if os.path.exists(last_dir):
+        shutil.rmtree(last_dir, ignore_errors=True)
+    shutil.copytree(bdir, last_dir)
+    _prune_backups(backup_dir, keep)
 
     written = 0
-    for target, kind in TARGETS.items():
-        content = body_for(kind, full_text)
-        old = read_utf8(target) if os.path.exists(target) else ""
-        if strip_volatile(old) == strip_volatile(content) and old:
-            print("  [跳过] %s" % target)
+    skipped_foreign = 0
+
+    for target, idx_ref in pointers.items():
+        if os.path.isfile(target) and _has_foreign_marker(_read_utf8(target), foreign):
+            print(f"  [跳过·外部托管] {target}")
+            skipped_foreign += 1
             continue
-        write_utf8(target, content)
-        print("  [已写入 %6d B] %s" % (os.path.getsize(target), target))
+        want = build_pointer(root, idx_ref, snippet)
+        if os.path.isfile(target) and strip_volatile(_read_utf8(target)) == strip_volatile(want):
+            continue
+        _write_atomic(target, want)
         written += 1
 
-    for target, txtpath in POINTER_TARGETS.items():
-        content = pointer_body(txtpath)
-        old = read_utf8(target) if os.path.exists(target) else ""
-        if old == content:
-            print("  [跳过·指针] %s" % target)
+    for src, target in summaries.items():
+        if not os.path.isfile(src):
+            print(f"  [跳过·缺摘要源] {src}")
             continue
-        write_utf8(target, content)
-        print("  [已写入 %6d B·指针] %s" % (os.path.getsize(target), target))
+        if os.path.isfile(target) and _has_foreign_marker(_read_utf8(target), foreign):
+            print(f"  [跳过·外部托管] {target}")
+            skipped_foreign += 1
+            continue
+        want = build_summary(root, src, snippet)
+        if os.path.isfile(target) and strip_volatile(_read_utf8(target)) == strip_volatile(want):
+            continue
+        _write_atomic(target, want)
         written += 1
 
-    env_content = env_body()
-    old_env = read_utf8(ENVTOOLS) if os.path.exists(ENVTOOLS) else ""
-    if strip_volatile(old_env) == strip_volatile(env_content) and old_env:
-        print("  [跳过·生成物] %s" % ENVTOOLS)
-    else:
-        write_utf8(ENVTOOLS, env_content)
-        print("  [已写入 %6d B·切片] %s" % (os.path.getsize(ENVTOOLS), ENVTOOLS))
+    for target in markers:
+        cur = _read_utf8(target) if os.path.isfile(target) else ""
+        if cur and _has_foreign_marker(cur, foreign):
+            print(f"  [跳过·外部托管] {target}")
+            skipped_foreign += 1
+            continue
+        want = apply_marker_block(cur, snippet)
+        if os.path.isfile(target) and cur == want:
+            continue
+        _write_atomic(target, want)
         written += 1
 
-    for src, target in SUMMARY_TARGETS.items():
-        if not os.path.exists(src):
-            print("  [跳过·摘要源缺失] %s" % src)
+    # 自动生成派生速查表与参考拼装清单（计入 written）
+    for out_p, want in (
+        (digest_p, build_digest(root, docs, snippet)),
+        (env_p, build_envtools(root, docs, exclude)),
+    ):
+        if os.path.isfile(out_p) and strip_volatile(_read_utf8(out_p)) == strip_volatile(want):
             continue
-        content = summary_body(src)
-        old = read_utf8(target) if os.path.exists(target) else ""
-        if strip_volatile(old) == strip_volatile(content) and old:
-            print("  [跳过·摘要] %s" % target)
-            continue
-        write_utf8(target, content)
-        print("  [已写入 %6d B·摘要] %s" % (os.path.getsize(target), target))
+        _write_atomic(out_p, want)
         written += 1
 
-    for target in MARKER_TARGETS:
-        old = read_utf8(target) if os.path.exists(target) else ""
-        content = apply_marker_block(old, snippet)
-        if old.replace("\r\n", "\n") == content and os.path.exists(target):
-            print("  [跳过·受控块] %s" % target)
-            continue
-        write_utf8(target, content)
-        print("  [已写入 %6d B·受控块] %s" % (os.path.getsize(target), target))
-        written += 1
-
-    if USER_STUB_TARGET:
-        if not os.path.exists(USER_STUB_TARGET):
-            write_utf8(USER_STUB_TARGET, USER_STUB)
-            print("  [已创建骨架] %s" % USER_STUB_TARGET)
-        else:
-            print("  [保持不动] %s" % USER_STUB_TARGET)
-
-    print("\n完成：写入 %d 个文件。" % written)
+    print(f"[已确认] 同步完成（模式={'canary' if canary else 'full'} | 写入={written} | 互斥跳过={skipped_foreign} | 备份={len(manifest)}）")
     return 0
 
 
-def cmd_restore():
-    last = os.path.join(BACKUP_DIR, "last")
-    mf = os.path.join(last, "manifest.json")
-    if not os.path.exists(mf):
-        sys.exit("[错误] 没有可用的备份清单：%s" % mf)
-    with open(mf, "r", encoding="utf-8") as f:
-        man = json.load(f)
-    print("从备份恢复（备份时间 %s）：" % man.get("created"))
+def cmd_restore(root, cfg):
+    backup_dir = _backup_dir_for(root, cfg)
+    last_dir = os.path.join(backup_dir, "last")
+    mf = os.path.join(last_dir, "manifest.json")
+    if not os.path.isfile(mf):
+        print(f"[错误] 无可用备份清单: {mf}")
+        return 1
+    man = json.loads(_read_utf8(mf))
     restored = 0
     for item in man.get("files", []):
-        src = os.path.join(last, item["backup_name"])
+        src = os.path.join(last_dir, item["backup_name"])
         dst = item["original_path"]
-        if not os.path.exists(src):
-            print("  [跳过，备份缺失] %s" % dst)
+        if not os.path.isfile(src):
+            print(f"  [跳过·备份缺失] {dst}")
             continue
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
         shutil.copy2(src, dst)
-        print("  已恢复 %s" % dst)
         restored += 1
-    print("\n共恢复 %d 个文件。" % restored)
+    print(f"[已确认] 已从 {man.get('created')} 备份恢复 {restored} 个文件。")
     return 0
-
-
-def cmd_audit():
-    srcs = [os.path.join(RULES_DIR, n) for n, _ in load_rules_docs()]
-    for extra in (RULES, CORE_SNIPPET, SYMPTOM_INDEX):
-        if os.path.exists(extra):
-            srcs.append(extra)
-    return audit_refs.audit(sources=srcs)
 
 
 def main():
-    args = sys.argv[1:]
-    full_text = load_sources()
-    if "--check" in args:
-        return cmd_check(full_text)
-    if "--audit" in args:
-        return cmd_audit()
-    if "--restore" in args:
-        return cmd_restore()
-    return cmd_sync(full_text, skip_audit="--no-audit" in args)
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.0 单一源同步器")
+    parser.add_argument("--root", default=DEFAULT_ROOT, help="规则根目录")
+    parser.add_argument("--check", action="store_true", help="只读检查同步与路由状态")
+    parser.add_argument("--audit", action="store_true", help="运行引用审计")
+    parser.add_argument("--canary", action="store_true", help="仅同步 canary_target")
+    parser.add_argument("--restore", action="store_true", help="从 last 备份恢复")
+    parser.add_argument("--no-audit", action="store_true", help="应急跳过前置审计")
+    args = parser.parse_args()
+
+    root = os.path.abspath(args.root)
+    cfg = load_config(root)
+    if args.check:
+        return cmd_check(root, cfg)
+    if args.audit:
+        return audit_refs.audit(root=root)
+    if args.restore:
+        return cmd_restore(root, cfg)
+    return cmd_sync(root, cfg, canary=args.canary, skip_audit=args.no_audit)
 
 
 if __name__ == "__main__":

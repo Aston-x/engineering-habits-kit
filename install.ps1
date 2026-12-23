@@ -212,23 +212,66 @@ function Remove-TreeNoFollow {
     [System.IO.Directory]::Delete($item.FullName, $false)
 }
 
+function Rotate-Backups {
+    param([int]$Keep = 4)
+    $base = Join-Path $TargetHome ".ai-habits-kit\backup"
+    if (-not (Test-Path -LiteralPath $base -PathType Container)) { return }
+    $dirs = @(Get-ChildItem -LiteralPath $base -Directory -Force | Where-Object { $_.Name -match '^\d{8}-\d{6}$' } | Sort-Object Name -Descending)
+    if ($dirs.Count -le $Keep) { return }
+    for ($i = $Keep; $i -lt $dirs.Count; $i++) {
+        Remove-TreeNoFollow -Path $dirs[$i].FullName
+    }
+}
+
 function Copy-DirClean {
     param([string]$Src, [string]$Dst)
-    Remove-TreeNoFollow -Path $Dst
-    [System.IO.Directory]::CreateDirectory($Dst) | Out-Null
-    Get-ChildItem -LiteralPath $Src -Recurse -Force | ForEach-Object {
-        if ($_.Name -eq "__pycache__" -or $_.Extension -eq ".pyc" -or $_.Name -eq ".DS_Store") { return }
-        $rel = $_.FullName.Substring($Src.Length).TrimStart('\', '/')
-        if ([string]::IsNullOrEmpty($rel)) { return }
-        if ($rel -match '(^|[\\/])__pycache__([\\/]|$)') { return }
-        $target = Join-Path $Dst $rel
-        if ($_.PSIsContainer) {
-            [System.IO.Directory]::CreateDirectory($target) | Out-Null
+    $backedUpPath = ""
+    if (Test-Path -LiteralPath $Dst) {
+        $item = Get-Item -LiteralPath $Dst -Force
+        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            Remove-TreeNoFollow -Path $Dst
+        } elseif ($item.PSIsContainer) {
+            $srcHasFiles = $null -ne (Get-ChildItem -LiteralPath $Dst -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
+            $dirBakBase = Join-Path $BackupRoot "dirs"
+            [System.IO.Directory]::CreateDirectory($dirBakBase) | Out-Null
+            $safeName = ($Dst -replace '[:\\/]+', '_').Trim('_')
+            $backedUpPath = Join-Path $dirBakBase $safeName
+            if (Test-Path -LiteralPath $backedUpPath) {
+                $backedUpPath = $backedUpPath + "_" + [Guid]::NewGuid().ToString("N").Substring(0, 6)
+            }
+            Move-Item -LiteralPath $Dst -Destination $backedUpPath
+            if ($srcHasFiles) {
+                $bakHasFiles = $null -ne (Get-ChildItem -LiteralPath $backedUpPath -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
+                if (-not $bakHasFiles) {
+                    throw "备份目录校验为空，拒绝覆盖: $Dst -> $backedUpPath"
+                }
+            }
         } else {
-            $parent = Split-Path -Parent $target
-            [System.IO.Directory]::CreateDirectory($parent) | Out-Null
-            [System.IO.File]::Copy($_.FullName, $target, $true)
+            Backup-IfExists -Path $Dst
+            Remove-TreeNoFollow -Path $Dst
         }
+    }
+    try {
+        [System.IO.Directory]::CreateDirectory($Dst) | Out-Null
+        Get-ChildItem -LiteralPath $Src -Recurse -Force | ForEach-Object {
+            if ($_.Name -eq "__pycache__" -or $_.Extension -eq ".pyc" -or $_.Name -eq ".DS_Store") { return }
+            $rel = $_.FullName.Substring($Src.Length).TrimStart('\', '/')
+            if ([string]::IsNullOrEmpty($rel)) { return }
+            if ($rel -match '(^|[\\/])__pycache__([\\/]|$)') { return }
+            $target = Join-Path $Dst $rel
+            if ($_.PSIsContainer) {
+                [System.IO.Directory]::CreateDirectory($target) | Out-Null
+            } else {
+                $parent = Split-Path -Parent $target
+                [System.IO.Directory]::CreateDirectory($parent) | Out-Null
+                [System.IO.File]::Copy($_.FullName, $target, $true)
+            }
+        }
+    } catch {
+        if ($backedUpPath -and (Test-Path -LiteralPath $backedUpPath)) {
+            Write-Log ("[提示] 覆盖失败，原目录已保留在备份: {0}" -f $backedUpPath)
+        }
+        throw
     }
 }
 
@@ -527,13 +570,25 @@ try {
                 }
                 $dstOpt = Join-Path $pluginsBase $spec.pluginDirName
                 $cloneUrl = $mirrorPrefix + $spec.repoUrl
+                $pinnedRef = if ($spec.PSObject.Properties.Name -contains "ref" -and $spec.ref) { [string]$spec.ref } else { "" }
+                $pinnedCommit = if ($spec.PSObject.Properties.Name -contains "commit" -and $spec.commit -match '^[0-9a-fA-F]{40}$') { ([string]$spec.commit).ToLowerInvariant() } else { "" }
                 if (Test-Path -LiteralPath (Join-Path $dstOpt ".git")) {
-                    $outGit = & git.exe -C $dstOpt pull --ff-only 2>&1
-                    if ($LASTEXITCODE -eq 0) {
-                        Write-Log ("[已确认] 选装插件 {0} 已更新: {1}" -f $cid, $dstOpt)
+                    if ($pinnedCommit) {
+                        $curShaOut = & git.exe -C $dstOpt rev-parse HEAD 2>&1
+                        $curSha = if ($LASTEXITCODE -eq 0) { (($curShaOut -join "").Trim()).ToLowerInvariant() } else { "" }
+                        if ($curSha -eq $pinnedCommit) {
+                            Write-Log ("[已确认] 选装插件 {0} 已安装且匹配锁定版本 ({1}): {2}" -f $cid, ($(if ($pinnedRef) { $pinnedRef } else { $pinnedCommit.Substring(0, 8) })), $dstOpt)
+                        } else {
+                            Write-Log ("[已确认] 选装插件 {0} 已存在仓库（当前 {1}，目录清单锁定 {2}，保持本地不动）: {3}" -f $cid, ($(if ($curSha) { $curSha.Substring(0, 8) } else { "未知" })), $pinnedCommit.Substring(0, 8), $dstOpt)
+                        }
                     } else {
-                        $Script:HadFailure = $true
-                        Write-Log ("[已失败] 选装插件 {0} 更新失败 (rc={1}): {2}" -f $cid, $LASTEXITCODE, (($outGit -join " ").Trim()))
+                        $outGit = & git.exe -C $dstOpt pull --ff-only 2>&1
+                        if ($LASTEXITCODE -eq 0) {
+                            Write-Log ("[已确认] 选装插件 {0} 已更新: {1}" -f $cid, $dstOpt)
+                        } else {
+                            $Script:HadFailure = $true
+                            Write-Log ("[已失败] 选装插件 {0} 更新失败 (rc={1}): {2}" -f $cid, $LASTEXITCODE, (($outGit -join " ").Trim()))
+                        }
                     }
                 } elseif (Test-Path -LiteralPath $dstOpt) {
                     if (Test-Path -LiteralPath (Join-Path $dstOpt "plugin.json")) {
@@ -543,12 +598,25 @@ try {
                         Write-Log ("[已失败] 选装插件 {0}: 目标目录已存在但既非 Git 仓库也不含 plugin.json，请先清理后再装: {1}" -f $cid, $dstOpt)
                     }
                 } else {
-                    $outGit = & git.exe -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone --filter=blob:none --single-branch $cloneUrl $dstOpt 2>&1
-                    if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath (Join-Path $dstOpt "plugin.json"))) {
-                        Write-Log ("[已确认] 选装插件 {0} 已安装: {1}" -f $cid, $dstOpt)
+                    if ($pinnedRef) {
+                        $outGit = & git.exe -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone --branch $pinnedRef --depth 1 $cloneUrl $dstOpt 2>&1
                     } else {
+                        $outGit = & git.exe -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone --filter=blob:none --single-branch $cloneUrl $dstOpt 2>&1
+                    }
+                    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $dstOpt "plugin.json"))) {
                         $Script:HadFailure = $true
                         Write-Log ("[已失败] 选装插件 {0} 拉取失败 (rc={1}): {2}" -f $cid, $LASTEXITCODE, (($outGit -join " ").Trim()))
+                    } elseif ($pinnedCommit) {
+                        $curShaOut = & git.exe -C $dstOpt rev-parse HEAD 2>&1
+                        $curSha = if ($LASTEXITCODE -eq 0) { (($curShaOut -join "").Trim()).ToLowerInvariant() } else { "" }
+                        if ($curSha -ne $pinnedCommit) {
+                            $Script:HadFailure = $true
+                            Write-Log ("[已失败] 选装插件 {0} 提交 SHA 校验不一致（期望 {1}，实得 {2}）" -f $cid, $pinnedCommit.Substring(0, 8), ($(if ($curSha) { $curSha.Substring(0, 8) } else { "空" })))
+                        } else {
+                            Write-Log ("[已确认] 选装插件 {0} 已安装并校验通过 ({1}): {2}" -f $cid, ($(if ($pinnedRef) { $pinnedRef } else { $curSha.Substring(0, 8) })), $dstOpt)
+                        }
+                    } else {
+                        Write-Log ("[已确认] 选装插件 {0} 已安装: {1}" -f $cid, $dstOpt)
                     }
                 }
             }
@@ -563,8 +631,9 @@ try {
     }
     Write-Log ("  - 通用离线选装页：{0}" -f (Join-Path $RepoRoot "plugins-portal\index.html"))
     Write-Log "  - 终端命令行选装：python scripts\open_plugin_selector.py --cli"
+    Rotate-Backups -Keep 4
     if (Test-Path -LiteralPath $BackupRoot) {
-        Write-Log ("  - 自动备份位置：{0}" -f $BackupRoot)
+        Write-Log ("  - 自动备份位置：{0}（最多保留最近 4 份）" -f $BackupRoot)
     }
 
     if ($OpenPortal) {

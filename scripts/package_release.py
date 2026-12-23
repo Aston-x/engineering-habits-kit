@@ -167,6 +167,7 @@ def validate_plugin():
 
     # 校验一体化仓库安装器、文档与离线门户页
     for repo_req in (
+        "LICENSE",
         "install.bat",
         "install.ps1",
         "install.sh",
@@ -189,6 +190,23 @@ def validate_plugin():
             errors.append(
                 f"版本号不一致: plugin.json={data.get('version')} vs plugins-catalog.json={cat_data.get('version')}"
             )
+        # 校验选装插件供应链锁版本
+        for opt in cat_data.get("optionalPlugins", []):
+            oid = opt.get("id", "?")
+            if opt.get("installKind") == "git-plugin":
+                if not str(opt.get("ref") or "").strip():
+                    errors.append(f"plugins-catalog.json: {oid} 缺少锁定 ref/tag")
+                commit = str(opt.get("commit") or "").strip()
+                if not re.match(r"^[0-9a-f]{40}$", commit, re.IGNORECASE):
+                    errors.append(f"plugins-catalog.json: {oid} 缺少合法 40 位 commit SHA")
+            npx_cfg = opt.get("mcpNpxConfig")
+            if isinstance(npx_cfg, dict):
+                npx_args = [str(a) for a in npx_cfg.get("args", [])]
+                for a in npx_args:
+                    if "@latest" in a:
+                        errors.append(f"plugins-catalog.json: {oid} mcpNpxConfig 禁止使用 @latest: {a}")
+                if npx_args and npx_args[0] == "-y" and len(npx_args) >= 2 and "@" not in npx_args[1]:
+                    errors.append(f"plugins-catalog.json: {oid} mcpNpxConfig 未锁定包版本: {npx_args[1]}")
         portal_path = os.path.join(ROOT, "plugins-portal", "index.html")
         if os.path.isfile(portal_path):
             portal_txt = open(portal_path, "r", encoding="utf-8").read()
@@ -272,7 +290,7 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def build_releases(skill_names):
+def build_releases(skill_names, words_path=""):
     print("4. 打包生成分发压缩包 -> release/")
     os.makedirs(RELEASE_DIR, exist_ok=True)
     for old in os.listdir(RELEASE_DIR):
@@ -313,6 +331,15 @@ def build_releases(skill_names):
         print(f"   [已生成] {bn} ({size} B)")
     with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
+
+    print("5. 复扫打包产物 (.zip) 内部条目脱敏门禁")
+    for zp in zips:
+        zcmd = [sys.executable, DISTILL_SCRIPT, zp]
+        if words_path:
+            zcmd.extend(["--words", words_path])
+        if not run_check_script(zcmd, f"distill_check.py ({os.path.basename(zp)})"):
+            print(f"   [失败] 打包产物脱敏门禁未通过: {os.path.basename(zp)}")
+            return 1
     return 0
 
 
@@ -339,14 +366,14 @@ def main():
         print("   [失败] 文本或脚本完整性检查未通过。")
         return 1
 
-    distill_cmd = [sys.executable, DISTILL_SCRIPT, ROOT]
+    distill_cmd = [sys.executable, DISTILL_SCRIPT, ROOT, "--no-zip"]
     if args.words:
         distill_cmd.extend(["--words", args.words])
     if not run_check_script(distill_cmd, "distill_check.py"):
         print("   [失败] 脱敏扫描检测到敏感词或绝对路径残留。")
         return 1
 
-    return build_releases(skill_names)
+    return build_releases(skill_names, words_path=args.words)
 
 
 if __name__ == "__main__":

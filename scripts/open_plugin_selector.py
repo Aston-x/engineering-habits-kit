@@ -10,6 +10,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import webbrowser
@@ -27,6 +28,19 @@ def load_catalog():
         return json.load(f)
 
 
+def _is_safe_dir_name(name):
+    return isinstance(name, str) and bool(re.match(r"^[A-Za-z0-9._-]+$", name)) and name not in (".", "..") and ".." not in name
+
+
+def _git_ssl_args():
+    return ["-c", "http.sslBackend=openssl", "-c", "http.version=HTTP/1.1"] if os.name == "nt" else []
+
+
+def _git_head_sha(repo_dir):
+    r = subprocess.run(["git", "-C", repo_dir, "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return r.stdout.strip().lower() if r.returncode == 0 else ""
+
+
 def install_via_cli(ids, mirror_id):
     catalog = load_catalog()
     mirrors = {m["id"]: m["prefix"] for m in catalog.get("mirrors", [])}
@@ -38,7 +52,7 @@ def install_via_cli(ids, mirror_id):
     if not os.path.isdir(gemini_dir):
         print(f"[已失败] 未检测到 Antigravity 目录 ({gemini_dir})，拒绝创建空 .gemini 目录。", file=sys.stderr)
         return 1
-    plugins_dir = os.path.join(gemini_dir, "config", "plugins")
+    plugins_dir = os.path.realpath(os.path.join(gemini_dir, "config", "plugins"))
     os.makedirs(plugins_dir, exist_ok=True)
 
     opt_map = {p["id"]: p for p in catalog.get("optionalPlugins", [])}
@@ -48,9 +62,30 @@ def install_via_cli(ids, mirror_id):
         if not spec or spec.get("installKind") != "git-plugin":
             print(f"[跳过] {pid}: 非可直接 Git 拉取的开源插件。")
             continue
-        dst = os.path.join(plugins_dir, spec["pluginDirName"])
+        dir_name = spec.get("pluginDirName", "")
+        if not _is_safe_dir_name(dir_name):
+            print(f"[已失败] {pid}: 非法目录名 {dir_name}", file=sys.stderr)
+            failed += 1
+            continue
+        dst = os.path.realpath(os.path.join(plugins_dir, dir_name))
+        if os.path.commonpath([plugins_dir, dst]) != plugins_dir or dst == plugins_dir:
+            print(f"[已失败] {pid}: 目标目录越界 {dst}", file=sys.stderr)
+            failed += 1
+            continue
         url = prefix + spec["repoUrl"]
+        pinned_ref = str(spec.get("ref") or "").strip()
+        pinned_commit = str(spec.get("commit") or "").strip().lower()
+        if pinned_commit and not re.match(r"^[0-9a-f]{40}$", pinned_commit):
+            pinned_commit = ""
+
         if os.path.isdir(os.path.join(dst, ".git")):
+            if pinned_commit:
+                cur_sha = _git_head_sha(dst)
+                if cur_sha == pinned_commit:
+                    print(f"[已确认] {pid} 已安装且匹配锁定版本 ({pinned_ref or pinned_commit[:8]})")
+                else:
+                    print(f"[已确认] {pid} 已存在仓库（当前 {cur_sha[:8] or '未知'}，目录清单锁定 {pinned_commit[:8]}，保持本地不动）")
+                continue
             r = subprocess.run(["git", "-C", dst, "pull", "--ff-only"])
         elif os.path.isdir(dst):
             if os.path.isfile(os.path.join(dst, "plugin.json")):
@@ -60,15 +95,24 @@ def install_via_cli(ids, mirror_id):
             failed += 1
             continue
         else:
-            r = subprocess.run([
-                "git", "-c", "http.sslBackend=openssl", "-c", "http.version=HTTP/1.1",
-                "clone", "--filter=blob:none", "--single-branch", url, dst,
-            ])
-        if r.returncode == 0 and os.path.isfile(os.path.join(dst, "plugin.json")):
-            print(f"[已确认] {pid} 已安装到 {dst}")
-        else:
+            clone_args = ["git"] + _git_ssl_args() + (
+                ["clone", "--branch", pinned_ref, "--depth", "1", url, dst]
+                if pinned_ref else
+                ["clone", "--filter=blob:none", "--single-branch", url, dst]
+            )
+            r = subprocess.run(clone_args)
+        if r.returncode != 0 or not os.path.isfile(os.path.join(dst, "plugin.json")):
             print(f"[已失败] {pid} 拉取失败（rc={r.returncode}，可尝试 --mirror gh-proxy 或检查代理状态）", file=sys.stderr)
             failed += 1
+        elif pinned_commit:
+            cur_sha = _git_head_sha(dst)
+            if cur_sha != pinned_commit:
+                print(f"[已失败] {pid} 提交 SHA 校验不一致（期望 {pinned_commit[:8]}，实得 {cur_sha[:8]}）", file=sys.stderr)
+                failed += 1
+            else:
+                print(f"[已确认] {pid} 已安装并校验通过 ({pinned_ref or cur_sha[:8]}) -> {dst}")
+        else:
+            print(f"[已确认] {pid} 已安装到 {dst}")
     return 1 if failed else 0
 
 
@@ -90,7 +134,7 @@ def main():
         for p in cat.get("optionalPlugins", []):
             print(f"  - [{p['id']}] {p['name']} ({p['installKind']})")
             print(f"    {p['description']}")
-        print("\n安装示例：python3 scripts/open_plugin_selector.py --cli --install agy-fast usage-monitor --mirror gh-proxy")
+        print("\n安装示例：python scripts/open_plugin_selector.py --cli --install agy-fast usage-monitor --mirror gh-proxy")
         return 0
 
     if not os.path.isfile(PORTAL_HTML):

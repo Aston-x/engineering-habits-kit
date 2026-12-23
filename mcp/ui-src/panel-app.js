@@ -252,7 +252,8 @@ function buildPluginShellCmd(plugins) {
     plugins.forEach((p) => {
       const url = buildCloneUrl(p.repoUrl);
       const dir = `$pluginsDir\\${p.pluginDirName}`;
-      lines.push(`if (Test-Path "${dir}\\.git") { git -C "${dir}" pull --ff-only } else { git -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone --filter=blob:none --single-branch "${url}" "${dir}" }`);
+      const refArg = p.ref ? ` --branch "${p.ref}" --depth 1` : ' --filter=blob:none --single-branch';
+      lines.push(`if (Test-Path "${dir}\\.git") { git -C "${dir}" rev-parse HEAD } else { git -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone${refArg} "${url}" "${dir}" }`);
     });
     return lines.join('\n');
   }
@@ -260,14 +261,16 @@ function buildPluginShellCmd(plugins) {
     const lines = ['set "PDIR=%USERPROFILE%\\.gemini\\config\\plugins"', 'if not exist "%PDIR%" mkdir "%PDIR%"'];
     plugins.forEach((p) => {
       const url = buildCloneUrl(p.repoUrl);
-      lines.push(`if exist "%PDIR%\\${p.pluginDirName}\\.git" (git -C "%PDIR%\\${p.pluginDirName}" pull --ff-only) else (git -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone --filter=blob:none --single-branch "${url}" "%PDIR%\\${p.pluginDirName}")`);
+      const refArg = p.ref ? ` --branch "${p.ref}" --depth 1` : ' --filter=blob:none --single-branch';
+      lines.push(`if exist "%PDIR%\\${p.pluginDirName}\\.git" (git -C "%PDIR%\\${p.pluginDirName}" rev-parse HEAD) else (git -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone${refArg} "${url}" "%PDIR%\\${p.pluginDirName}")`);
     });
     return lines.join('\n');
   }
   const lines = ['PDIR="$HOME/.gemini/config/plugins"', 'mkdir -p "$PDIR"'];
   plugins.forEach((p) => {
     const url = buildCloneUrl(p.repoUrl);
-    lines.push(`if [ -d "$PDIR/${p.pluginDirName}/.git" ]; then git -C "$PDIR/${p.pluginDirName}" pull --ff-only; else git -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone --filter=blob:none --single-branch "${url}" "$PDIR/${p.pluginDirName}"; fi`);
+    const refArg = p.ref ? ` --branch "${p.ref}" --depth 1` : ' --filter=blob:none --single-branch';
+    lines.push(`if [ -d "$PDIR/${p.pluginDirName}/.git" ]; then git -C "$PDIR/${p.pluginDirName}" rev-parse HEAD; else git clone${refArg} "${url}" "$PDIR/${p.pluginDirName}"; fi`);
   });
   return lines.join('\n');
 }
@@ -445,7 +448,7 @@ async function init() {
 
   if (isEmbedded) {
     try {
-      app = new App({ name: 'engineering-habits-plugins', version: '1.0.0' }, {});
+      app = new App({ name: 'engineering-habits-plugins', version: '2.0.0' }, {});
       app.ontoolresult = (result) => {
         if (result?.structuredContent) applyServerPayload(result.structuredContent);
       };

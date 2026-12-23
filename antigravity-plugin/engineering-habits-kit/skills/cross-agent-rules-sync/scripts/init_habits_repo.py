@@ -19,7 +19,10 @@ SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS_SRC = os.path.join(SKILL_DIR, "scripts")
 RESOURCES_SRC = os.path.join(SKILL_DIR, "resources")
 
-TOOL_SCRIPTS = ("sync.py", "audit_refs.py", "health_check.py", "livefacts.py", "distill_check.py")
+TOOL_SCRIPTS = (
+    "sync.py", "audit_refs.py", "distill_check.py",
+    "health_check.py", "verify_delta.py", "livefacts.py", "selftest.py",
+)
 
 
 def copy_if_needed(src, dst, force=False):
@@ -46,7 +49,7 @@ def main():
     for name in TOOL_SCRIPTS:
         src = os.path.join(SCRIPTS_SRC, name)
         if os.path.exists(src):
-            if copy_if_needed(src, os.path.join(dest, name), force=args.force):
+            if copy_if_needed(src, os.path.join(dest, "scripts", name), force=args.force):
                 copied += 1
 
     for root, _, fnames in os.walk(RESOURCES_SRC):
@@ -59,10 +62,10 @@ def main():
 
     print(f"\n完成：共写入 {copied} 个文件。")
     print("下一步：")
-    print(f"  1) 复制 {os.path.join(dest, 'config.example.json')} 为 config.json 并填入本机路径；")
-    print(f"  2) 复制 {os.path.join(dest, '设备画像模板.md')} 为 设备画像.md 并填入本机硬件与端口；")
-    print(f"  3) 运行 python \"{os.path.join(dest, 'sync.py')}\" --check 验证配置；")
-    print(f"  4) 运行 python \"{os.path.join(dest, 'health_check.py')}\" 检查编码、红线漂移与症状锚点。")
+    print(f"  1) 复制 {os.path.join(dest, 'config.example.json')} 为 config.json 并填入本机路径（如启用个人偏好，再复制 preferences.example.md 为 preferences.md 并设 include_preferences=true）；")
+    print(f"  2) 运行 python \"{os.path.join(dest, 'scripts', 'selftest.py')}\" 验证工具链；")
+    print(f"  3) 运行 python \"{os.path.join(dest, 'scripts', 'sync.py')}\" --canary 先做金丝雀同步验证，确认无误再跑全量 sync.py；")
+    print(f"  4) 运行 python \"{os.path.join(dest, 'scripts', 'health_check.py')}\" 检查编码、行预算、红线哈希与症状锚点。")
     return 0
 
 

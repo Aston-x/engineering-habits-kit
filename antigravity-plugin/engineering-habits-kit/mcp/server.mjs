@@ -6,9 +6,9 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -77,12 +77,23 @@ function isCommandInPath(cmdName) {
   if (!cmdName) return false;
   const pathEnv = process.env.PATH || '';
   const sep = process.platform === 'win32' ? ';' : ':';
-  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  const rawPathext = process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD';
+  const exts = process.platform === 'win32'
+    ? [...new Set(['', ...rawPathext.split(';').map((e) => e.trim()).filter(Boolean)])]
+    : [''];
   for (const rawDir of pathEnv.split(sep)) {
     const dir = rawDir.trim().replace(/^"|"$/g, '');
     if (!dir) continue;
     for (const ext of exts) {
-      if (existsSync(join(dir, cmdName + ext))) return true;
+      const fp = join(dir, cmdName + ext);
+      if (!existsSync(fp)) continue;
+      if (process.platform === 'win32') return true;
+      try {
+        accessSync(fp, constants.X_OK);
+        return true;
+      } catch {
+        // 无执行权限，继续探测下一个候选
+      }
     }
   }
   return false;
@@ -149,8 +160,11 @@ function getStatusPayload() {
 }
 
 function loadPanelHtml() {
+  const customHtml = (process.env.HABITS_ALLOW_CUSTOM_PANEL_HTML === '1' && process.env.HABITS_PANEL_HTML)
+    ? resolve(process.env.HABITS_PANEL_HTML)
+    : '';
   const candidates = [
-    process.env.HABITS_PANEL_HTML || '',
+    customHtml,
     join(PLUGIN_ROOT, 'assets', 'plugins-panel.html'),
     resolve(PLUGIN_ROOT, 'antigravity-plugin', 'engineering-habits-kit', 'assets', 'plugins-panel.html'),
     resolve(PLUGIN_ROOT, '..', '..', 'antigravity-plugin', 'engineering-habits-kit', 'assets', 'plugins-panel.html'),
@@ -164,33 +178,66 @@ function loadPanelHtml() {
   throw new Error('找不到 plugins-panel.html 面板资源');
 }
 
+function isSafeSingleDirName(name) {
+  return typeof name === 'string' && /^[A-Za-z0-9._-]+$/.test(name) && name !== '.' && name !== '..' && !name.includes('..');
+}
+
+function gitSslArgs() {
+  return process.platform === 'win32'
+    ? ['-c', 'http.sslBackend=openssl', '-c', 'http.version=HTTP/1.1']
+    : [];
+}
+
 async function installGitPlugins(pluginIds, mirrorId = 'direct') {
   const catalog = getCatalog();
+  if (!Array.isArray(pluginIds)) {
+    const payload = getStatusPayload();
+    payload.results = [{ id: 'invalid', ok: false, message: '参数 pluginIds 必须为数组' }];
+    return payload;
+  }
   const mirrors = catalog.mirrors || [];
   const mirror = mirrors.find((m) => m.id === mirrorId);
   if (mirrorId && !mirror) {
     const payload = getStatusPayload();
-    payload.results = (pluginIds || []).map((pid) => ({ id: String(pid), ok: false, message: `未知镜像路线: ${mirrorId}` }));
+    payload.results = pluginIds.map((pid) => ({ id: String(pid), ok: false, message: `未知镜像路线: ${mirrorId}` }));
     return payload;
   }
   const prefix = mirror ? (mirror.prefix || '') : '';
-  const pluginsDir = getPluginsBaseDir();
+  const pluginsDir = resolve(getPluginsBaseDir());
   mkdirSync(pluginsDir, { recursive: true });
 
   const results = [];
-  for (const pid of pluginIds || []) {
+  for (const pid of pluginIds) {
     const spec = (catalog.optionalPlugins || []).find((x) => x.id === pid);
-    if (!spec || spec.installKind !== 'git-plugin' || !spec.repoUrl || !spec.pluginDirName) {
-      results.push({ id: String(pid), ok: false, message: '非可直装的开源插件条目' });
+    if (!spec || spec.installKind !== 'git-plugin' || !spec.repoUrl || !isSafeSingleDirName(spec.pluginDirName)) {
+      results.push({ id: String(pid), ok: false, message: '非可直装的开源插件条目或目录名非法' });
       continue;
     }
 
-    const targetDir = join(pluginsDir, spec.pluginDirName);
+    const targetDir = resolve(pluginsDir, spec.pluginDirName);
+    const relCheck = relative(pluginsDir, targetDir);
+    if (!relCheck || relCheck.startsWith('..') || isAbsolute(relCheck)) {
+      results.push({ id: String(pid), ok: false, message: '目标目录超出插件根目录边界' });
+      continue;
+    }
+
     const cloneUrl = prefix + spec.repoUrl;
+    const pinnedRef = typeof spec.ref === 'string' && spec.ref.trim() ? spec.ref.trim() : '';
+    const pinnedCommit = typeof spec.commit === 'string' && /^[0-9a-f]{40}$/i.test(spec.commit.trim()) ? spec.commit.trim().toLowerCase() : '';
     try {
       if (existsSync(join(targetDir, '.git'))) {
-        await execFileAsync('git', ['-C', targetDir, 'pull', '--ff-only'], { timeout: 90000, windowsHide: true });
-        results.push({ id: pid, ok: true, message: '已拉取更新' });
+        if (pinnedCommit) {
+          const { stdout } = await execFileAsync('git', ['-C', targetDir, 'rev-parse', 'HEAD'], { timeout: 15000, windowsHide: true });
+          const curSha = stdout.trim().toLowerCase();
+          if (curSha === pinnedCommit) {
+            results.push({ id: pid, ok: true, message: `已安装且匹配锁定版本 (${pinnedRef || pinnedCommit.slice(0, 8)})` });
+          } else {
+            results.push({ id: pid, ok: true, message: `已存在仓库（当前 ${curSha.slice(0, 8)}，目录清单锁定 ${pinnedCommit.slice(0, 8)}，保持本地改动不动）` });
+          }
+        } else {
+          await execFileAsync('git', ['-C', targetDir, 'pull', '--ff-only'], { timeout: 90000, windowsHide: true });
+          results.push({ id: pid, ok: true, message: '已拉取更新' });
+        }
       } else if (existsSync(targetDir)) {
         if (existsSync(join(targetDir, 'plugin.json'))) {
           results.push({ id: pid, ok: true, message: '目标目录已存在且含 plugin.json（保持不动）' });
@@ -198,13 +245,20 @@ async function installGitPlugins(pluginIds, mirrorId = 'direct') {
           results.push({ id: pid, ok: false, message: '目标目录已存在但既非 Git 仓库也不含 plugin.json' });
         }
       } else {
-        await execFileAsync(
-          'git',
-          ['-c', 'http.sslBackend=openssl', '-c', 'http.version=HTTP/1.1', 'clone', '--filter=blob:none', '--single-branch', cloneUrl, targetDir],
-          { timeout: 120000, windowsHide: true },
-        );
+        const cloneArgs = pinnedRef
+          ? [...gitSslArgs(), 'clone', '--branch', pinnedRef, '--depth', '1', cloneUrl, targetDir]
+          : [...gitSslArgs(), 'clone', '--filter=blob:none', '--single-branch', cloneUrl, targetDir];
+        await execFileAsync('git', cloneArgs, { timeout: 120000, windowsHide: true });
         if (!existsSync(join(targetDir, 'plugin.json'))) {
           results.push({ id: pid, ok: false, message: '拉取完成但缺少 plugin.json' });
+        } else if (pinnedCommit) {
+          const { stdout } = await execFileAsync('git', ['-C', targetDir, 'rev-parse', 'HEAD'], { timeout: 15000, windowsHide: true });
+          const curSha = stdout.trim().toLowerCase();
+          if (curSha !== pinnedCommit) {
+            results.push({ id: pid, ok: false, message: `提交 SHA 校验不一致（期望 ${pinnedCommit.slice(0, 8)}，实得 ${curSha.slice(0, 8)}）` });
+          } else {
+            results.push({ id: pid, ok: true, message: `安装成功（已校验 ${pinnedRef || curSha.slice(0, 8)}）` });
+          }
         } else {
           results.push({ id: pid, ok: true, message: '安装成功' });
         }
@@ -304,7 +358,7 @@ async function handleRequest(msg) {
           },
           serverInfo: {
             name: 'engineering-habits-panel',
-            version: String(getCatalog().version || '1.2.1'),
+            version: String(getCatalog().version || '2.0.0'),
           },
         },
       };
@@ -385,12 +439,23 @@ async function handleRequest(msg) {
       }
 
       if (name === 'install_optional_plugins') {
-        const sc = await installGitPlugins(args.pluginIds || [], args.mirrorId || 'direct');
+        const sc = await installGitPlugins(args.pluginIds, args.mirrorId || 'direct');
+        const list = Array.isArray(sc.results) ? sc.results : [];
+        const okCount = list.filter((r) => r.ok).length;
+        const failCount = list.length - okCount;
+        const summary = list.length === 0
+          ? '未提供待安装插件。'
+          : (failCount === 0
+            ? `选装插件全部处理成功 (${okCount}/${list.length})。`
+            : (okCount === 0
+              ? `选装插件全部失败 (0/${list.length})：${list.map((r) => `${r.id}: ${r.message}`).join('；')}`
+              : `选装插件部分成功 (${okCount}/${list.length}，失败 ${failCount})。`));
         return {
           jsonrpc: '2.0',
           id,
           result: {
-            content: [{ type: 'text', text: '选装插件安装操作已完成。' }],
+            isError: failCount > 0 && okCount === 0,
+            content: [{ type: 'text', text: summary }],
             structuredContent: sc,
           },
         };
@@ -415,19 +480,29 @@ async function handleRequest(msg) {
 
 export function startServer() {
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-  rl.on('line', async (line) => {
-    const trimmed = line.trim();
-    if (!trimmed) return;
-    let msg;
-    try {
-      msg = JSON.parse(trimmed);
-    } catch {
-      return;
-    }
-    const resp = await handleRequest(msg);
-    if (resp) {
-      process.stdout.write(JSON.stringify(resp) + '\n');
-    }
+  let chain = Promise.resolve();
+  rl.on('line', (line) => {
+    chain = chain.then(async () => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let msg;
+      try {
+        msg = JSON.parse(trimmed);
+      } catch {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: 'Parse error' },
+        }) + '\n');
+        return;
+      }
+      const resp = await handleRequest(msg);
+      if (resp) {
+        process.stdout.write(JSON.stringify(resp) + '\n');
+      }
+    }).catch((err) => {
+      process.stderr.write(`[mcp-server] 内部异常: ${err?.message || String(err)}\n`);
+    });
   });
 }
 

@@ -1,32 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""health_check.py（参数化骨干版）—— 规则体系综合健康体检工具。
+"""健康体检器（health_check.py）。
 
-检查维度：
-  1. 文本编码与换行（UTF-8 无 BOM + 纯 LF、零 NUL、零 U+FFFD）
-  2. 核心常驻文档体积预算（01 + 02 字节上限，可在 config.json 配置）
-  3. core_rules_snippet.md SHA-256 与各同步入口漂移检测
-  4. SYMPTOM-INDEX.md 锚点有效性校验（XX#anchor）
-  5. 可编辑源路径引用审计（调用 audit_refs.py）
-  6. 备份轮转数量与 Git 仓库状态（建议项）
-  7. 支持 --save-baseline / --compare 基线快照趋势对比与 --json 输出
-
-用法：
-  python health_check.py
-  python health_check.py --root <规则根目录>
-  python health_check.py --save-baseline
-  python health_check.py --compare
-  python health_check.py --json
-  python health_check.py --strict
+检查项：
+  1. 编码与行尾（UTF-8 无 BOM + 纯 LF、零 NUL、零 U+FFFD）
+  2. 体量预算（常驻 <=35 行 / 路由表 <=10 行 / 模块 <=80 行，可由 config.json 覆盖）
+  3. 空白归一化核心红线 SHA-256 与各入口漂移
+  4. SYMPTOM-INDEX.md 真实 Markdown 标题锚点校验（支持显式 {#anchor} 与标题 slug）
+  5. audit_refs 引用审计 + 可选 distill_check 脱敏门禁
 """
 
 import argparse
-import datetime
 import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -34,258 +22,203 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 HERE = Path(__file__).resolve().parent
+_CAND_ROOT = HERE.parent
+DEFAULT_ROOT = (
+    _CAND_ROOT / "resources"
+    if (not (_CAND_ROOT / "rules").is_dir() and (_CAND_ROOT / "resources" / "rules").is_dir())
+    else _CAND_ROOT
+)
 sys.path.insert(0, str(HERE))
 import audit_refs  # noqa: E402
+import distill_check  # noqa: E402
 
 
-def _default_rules_root() -> Path:
-    if (HERE / "rules").is_dir():
-        return HERE
-    res_dir = HERE.parent / "resources"
-    if (res_dir / "rules").is_dir():
-        return res_dir
-    return HERE
+def _norm_ws(text: str) -> str:
+    return "\n".join(ln.rstrip() for ln in text.replace("\r\n", "\n").strip().splitlines())
 
 
-def _load_cfg(root_override=None):
-    cfg_path = HERE / "config.json"
-    cfg = {}
-    if cfg_path.exists():
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-    if root_override:
-        base = Path(root_override).resolve()
-    else:
-        rr = cfg.get("rules_root", "")
-        base = Path(rr).resolve() if (rr and not str(rr).startswith("<")) else _default_rules_root()
-    return cfg, base
+def _sha16(text: str) -> str:
+    return hashlib.sha256(_norm_ws(text).encode("utf-8")).hexdigest()[:16]
 
 
-def _resolve(base: Path, val, default_name: str) -> Path:
-    if not val or str(val).startswith("<"):
-        return base / default_name
-    p = Path(str(val))
-    return p if p.is_absolute() else (base / p)
+def _extract_anchors(md_text: str) -> set:
+    """提取文档内所有真实 Markdown 标题锚点（显式 {#id} 与标题 slug）。"""
+    anchors = set()
+    for ln in md_text.splitlines():
+        if not ln.startswith("#"):
+            continue
+        m_exp = re.search(r"\{#([A-Za-z0-9._-]+)\}\s*$", ln)
+        if m_exp:
+            anchors.add(m_exp.group(1))
+        title = re.sub(r"\s*\{#[^}]+\}\s*$", "", ln.lstrip("#").strip()).lower()
+        slug = re.sub(r"[^\w\u4e00-\u9fff\- ]+", "", title).strip().replace(" ", "-")
+        if slug:
+            anchors.add(slug)
+    return anchors
 
 
-def _sha16(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+def _load_cfg(root: Path) -> dict:
+    cfg_p = root / "config.json"
+    if cfg_p.is_file():
+        return json.loads(cfg_p.read_text(encoding="utf-8"))
+    return {}
 
 
-def check_encoding(base: Path):
+def check_encoding_and_budgets(root: Path, cfg: dict):
     errors = []
-    targets = []
-    rules_dir = base / "rules"
-    if rules_dir.is_dir():
-        targets.extend(sorted(rules_dir.glob("*.md")))
-    for extra in (base / "RULES.md", base / "core_rules_snippet.md", base / "SYMPTOM-INDEX.md"):
-        if extra.is_file():
-            targets.append(extra)
-    summaries_dir = base / "summaries"
-    if summaries_dir.is_dir():
-        targets.extend(sorted(summaries_dir.glob("*.md")))
+    warnings = []
+    budgets = cfg.get("budgets", {})
+    snip_max = int(budgets.get("snippet_max_lines", 35))
+    route_max = int(budgets.get("index_route_max_rows", 10))
+    mod_max = int(budgets.get("module_max_lines", 80))
+
+    targets = sorted((root / "rules").glob("*.md")) if (root / "rules").is_dir() else []
+    for name in ("core_rules_snippet.md", "SYMPTOM-INDEX.md", "README.md", "preferences.example.md", "HANDOFF.template.md"):
+        p = root / name
+        if p.is_file():
+            targets.append(p)
 
     for fp in targets:
         raw = fp.read_bytes()
-        rel = str(fp.relative_to(base))
-        if b"\x00" in raw:
-            errors.append(f"[编码] {rel} 包含 NUL 字节")
+        rel = fp.relative_to(root).as_posix()
         if raw.startswith(b"\xef\xbb\xbf"):
-            errors.append(f"[编码] {rel} 存在 UTF-8 BOM（应无 BOM）")
+            errors.append(f"[编码] {rel} 含 UTF-8 BOM")
         if b"\r\n" in raw:
-            errors.append(f"[换行] {rel} 存在 CRLF（应为纯 LF）")
+            errors.append(f"[换行] {rel} 含 CRLF")
+        if b"\x00" in raw:
+            errors.append(f"[损坏] {rel} 含 NUL 字节")
         try:
             txt = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
-            errors.append(f"[编码] {rel} UTF-8 解码失败: {exc}")
+            errors.append(f"[编码] {rel} 非法 UTF-8: {exc}")
             continue
         if "\ufffd" in txt:
-            errors.append(f"[编码] {rel} 含替换坏字符 U+FFFD")
-    return errors, len(targets)
+            errors.append(f"[损坏] {rel} 含 U+FFFD")
+        line_count = len(txt.splitlines())
+
+        if fp.name == "core_rules_snippet.md" and line_count > snip_max:
+            warnings.append(f"[预算] {rel} 为 {line_count} 行 > {snip_max} 行")
+        elif fp.parent.name == "rules" and fp.name == "00-INDEX.md":
+            route_rows = [
+                ln for ln in txt.splitlines()
+                if ln.startswith("| ") and not ln.startswith("| :---") and not ln.startswith("| ---") and not ln.startswith("| 症状")
+            ]
+            if len(route_rows) > route_max:
+                warnings.append(f"[预算] 00-INDEX 路由表 {len(route_rows)} 行 > {route_max} 行")
+        elif fp.parent.name == "rules" and line_count > mod_max:
+            warnings.append(f"[预算] {rel} 为 {line_count} 行 > {mod_max} 行")
+    return errors, warnings, len(targets)
 
 
-def check_core_budget(base: Path, budget_bytes: int):
-    warnings = []
-    sizes = {}
-    total = 0
-    for name in ("01-纪律.md", "02-硬约束.md"):
-        p = base / "rules" / name
-        if p.is_file():
-            sz = p.stat().st_size
-            sizes[name] = sz
-            total += sz
-    if total > budget_bytes:
-        warnings.append(f"[体量] 核心常驻文档 01+02 合计 {total} B，超出预算 {budget_bytes} B")
-    return warnings, total, sizes
-
-
-def check_snippet_sync(cfg: dict, snippet_path: Path):
+def check_symptom_anchors(root: Path):
     errors = []
-    if not snippet_path.is_file():
-        return [f"[核心红线] 缺少 {snippet_path}"], ""
-    snippet_txt = snippet_path.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
-    snippet_hash = _sha16(snippet_path)
-
-    entry_paths = []
-    for k in cfg.get("pointer_targets", {}):
-        if not str(k).startswith("<") and not str(k).startswith("_"):
-            entry_paths.append(k)
-    for v in cfg.get("summary_sources", {}).values():
-        if not str(v).startswith("<"):
-            entry_paths.append(v)
-    for p in cfg.get("marker_targets", []):
-        if isinstance(p, str) and not p.startswith("<"):
-            entry_paths.append(p)
-
-    for ep in entry_paths:
-        p = Path(ep)
-        if not p.is_file():
-            errors.append(f"[入口缺失] {ep}")
+    sym_p = root / "SYMPTOM-INDEX.md"
+    if not sym_p.is_file():
+        return ["[症状索引] 缺少 SYMPTOM-INDEX.md"], 0
+    txt = sym_p.read_text(encoding="utf-8")
+    refs = sorted(set(re.findall(r"`([A-Za-z0-9._-]+\.md)#([A-Za-z0-9._-]+)`", txt)))
+    for fname, anchor in refs:
+        doc_p = root / "rules" / fname
+        if not doc_p.is_file():
+            errors.append(f"[症状死链] {fname}#{anchor}（文件不存在）")
             continue
-        txt = p.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
-        if snippet_txt and snippet_txt not in txt:
-            errors.append(f"[红线漂移] {ep} 未包含最新 core_rules_snippet.md ({snippet_hash})")
-    return errors, snippet_hash
-
-
-def check_symptom_anchors(base: Path, symptom_path: Path):
-    errors = []
-    if not symptom_path.is_file():
-        return [f"[症状索引] 缺少 {symptom_path}"], 0
-    txt = symptom_path.read_text(encoding="utf-8", errors="replace")
-    refs = sorted(set(re.findall(r"(?<![A-Za-z0-9_])(\d{2})#([A-Za-z0-9._-]+)", txt)))
-    rules_dir = base / "rules"
-    bad = []
-    for doc_num, anchor in refs:
-        matches = sorted(rules_dir.glob(f"{doc_num}-*.md")) if rules_dir.is_dir() else []
-        if not matches:
-            bad.append(f"{doc_num}#{anchor}(文档缺失)")
-            continue
-        doc_txt = matches[0].read_text(encoding="utf-8", errors="replace")
-        if anchor not in doc_txt:
-            bad.append(f"{doc_num}#{anchor}(锚点未找到)")
-    if bad:
-        errors.append(f"[症状死锚点] SYMPTOM-INDEX.md 存在 {len(bad)} 个失效锚点: {bad[:5]}")
+        anchors = _extract_anchors(doc_p.read_text(encoding="utf-8"))
+        if anchor not in anchors:
+            errors.append(f"[症状死锚点] {fname}#{anchor}（无匹配 Markdown 标题锚点）")
     return errors, len(refs)
 
 
-def check_refs(base: Path, core_path: Path, symptom_path: Path, cfg: dict):
-    srcs = []
-    rules_dir = base / "rules"
-    if rules_dir.is_dir():
-        srcs.extend(str(p) for p in sorted(rules_dir.glob("*.md")))
-    for extra in (base / "RULES.md", core_path, symptom_path):
-        if extra.is_file():
-            srcs.append(str(extra))
-    for extra_s in cfg.get("audit_extra_sources", []):
-        if isinstance(extra_s, str) and not extra_s.startswith("<") and Path(extra_s).is_file():
-            srcs.append(extra_s)
-    if not srcs:
-        return [], 0
-    rc = audit_refs.audit(sources=srcs, quiet=True)
-    return ([] if rc == 0 else ["[死引用] audit_refs 检出失效路径引用"]), len(srcs)
+def check_entrypoints(root: Path, cfg: dict):
+    errors = []
+    snip_p = root / "core_rules_snippet.md"
+    if not snip_p.is_file():
+        return ["[缺失] core_rules_snippet.md"], ""
+    raw_snip = snip_p.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+    if cfg.get("include_preferences"):
+        pref_p = root / "preferences.md"
+        if pref_p.is_file():
+            pref_body = pref_p.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+            tail = "<!-- CORE-RULES-SYNC-END -->"
+            if pref_body and tail in raw_snip:
+                raw_snip = raw_snip.replace(tail, "\n" + pref_body + "\n" + tail, 1)
+            elif pref_body:
+                raw_snip = raw_snip + "\n\n" + pref_body
+    snip_norm = _norm_ws(raw_snip)
+    snip_sha = _sha16(snip_norm)
 
+    targets = []
+    for k in cfg.get("pointer_targets", {}):
+        if isinstance(k, str) and not k.startswith("<"):
+            targets.append(Path(k))
+    for v in cfg.get("summary_sources", {}).values():
+        if isinstance(v, str) and not v.startswith("<"):
+            targets.append(Path(v))
+    for p in cfg.get("marker_targets", []):
+        if isinstance(p, str) and not p.startswith("<"):
+            targets.append(Path(p))
 
-def check_ops_hints(base: Path, max_backups: int):
-    warnings = []
-    bdir = base / "_backup"
-    bcount = 0
-    if bdir.is_dir():
-        subs = [p for p in bdir.iterdir() if p.is_dir()]
-        bcount = len(subs)
-        if bcount > max_backups + 1:
-            warnings.append(f"[备份] _backup 共 {bcount} 个目录，超过上限 {max_backups} + last")
-    git_state = "未启用"
-    if (base / ".git").is_dir():
-        try:
-            r = subprocess.run(
-                ["git", "-C", str(base), "status", "--short"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
-            )
-            git_state = "干净" if (r.returncode == 0 and not r.stdout.strip()) else "有未提交变更"
-        except Exception:
-            git_state = "查询失败"
-    else:
-        warnings.append("[版本控制] 规则根目录未初始化本地 Git（建议启用以追踪骨干演进）")
-    return warnings, bcount, git_state
+    foreign = cfg.get("foreign_markers", [])
+    for ep in targets:
+        if not ep.is_file():
+            errors.append(f"[入口缺失] {ep}")
+            continue
+        ep_norm = _norm_ws(ep.read_text(encoding="utf-8"))
+        if any(mk and mk in ep_norm for mk in foreign):
+            continue
+        if snip_norm not in ep_norm:
+            errors.append(f"[红线漂移] {ep} 未匹配最新红线（{snip_sha}）")
+    return errors, snip_sha
 
 
 def main():
-    parser = argparse.ArgumentParser(description="规则体系综合健康体检工具（参数化版）")
-    parser.add_argument("--root", default="", help="覆盖规则根目录路径")
-    parser.add_argument("--save-baseline", action="store_true", help="保存基线快照至 archive/health_baselines/")
-    parser.add_argument("--compare", action="store_true", help="与 archive/health_baselines/latest.json 对比")
-    parser.add_argument("--json", action="store_true", help="输出结构化 JSON")
-    parser.add_argument("--strict", action="store_true", help="建议项也视为失败退出码 1")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.0 健康体检器")
+    parser.add_argument("--root", default=str(DEFAULT_ROOT), help="规则根目录")
+    parser.add_argument("--distill", action="store_true", help="同时执行 fail-closed 脱敏门禁")
+    parser.add_argument("--strict", action="store_true", help="建议项也视为失败")
+    parser.add_argument("--json", action="store_true", help="输出 JSON")
     args = parser.parse_args()
 
-    cfg, base = _load_cfg(args.root or None)
-    core_path = _resolve(base, cfg.get("core_snippet"), "core_rules_snippet.md")
-    symptom_path = _resolve(base, cfg.get("symptom_index"), "SYMPTOM-INDEX.md")
-    max_backups = int(cfg.get("max_backups", 4) or 4)
-    budget = int(cfg.get("health_check", {}).get("core_budget_bytes", 36000))
+    root = Path(args.root).resolve()
+    cfg = _load_cfg(root)
 
-    enc_errs, enc_count = check_encoding(base)
-    bud_warns, core_bytes, core_sizes = check_core_budget(base, budget)
-    snip_errs, snip_hash = check_snippet_sync(cfg, core_path)
-    sym_errs, sym_count = check_symptom_anchors(base, symptom_path)
-    ref_errs, ref_src_count = check_refs(base, core_path, symptom_path, cfg)
-    ops_warns, bcount, git_state = check_ops_hints(base, max_backups)
+    e_enc, w_bud, enc_cnt = check_encoding_and_budgets(root, cfg)
+    e_sym, sym_cnt = check_symptom_anchors(root)
+    e_ep, snip_sha = check_entrypoints(root, cfg)
+    rc_ref = audit_refs.audit(root=str(root), quiet=True)
+    e_ref = [] if rc_ref == 0 else [f"[引用审计] exit={rc_ref}"]
 
-    errors = enc_errs + snip_errs + sym_errs + ref_errs
-    warnings = bud_warns + ops_warns
+    e_distill = []
+    distill_status = "SKIPPED"
+    if args.distill:
+        distill_status, info = distill_check.scan_target(str(root))
+        if distill_status != "CLEAN":
+            e_distill.append(f"[脱敏门禁] {distill_status}: {info['reason']}")
+
+    errors = e_enc + e_sym + e_ep + e_ref + e_distill
     report = {
-        "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
-        "rules_root": str(base),
-        "encoded_files_checked": enc_count,
-        "core_bytes": core_bytes,
-        "core_budget_bytes": budget,
-        "core_sizes": core_sizes,
-        "core_snippet_sha16": snip_hash,
-        "symptom_anchors_checked": sym_count,
-        "ref_sources_checked": ref_src_count,
-        "backup_dirs": bcount,
-        "git_state": git_state,
+        "root": str(root),
+        "checked_files": enc_cnt,
+        "core_sha16": snip_sha,
+        "symptom_anchors": sym_cnt,
+        "distill_status": distill_status,
         "errors": errors,
-        "warnings": warnings,
+        "warnings": w_bud,
+        "status": "FAIL" if errors else ("ADVISORY" if w_bud else "HEALTHY"),
     }
-
-    bl_dir = base / "archive" / "health_baselines"
-    latest_path = bl_dir / "latest.json"
-    if args.compare and latest_path.is_file():
-        old = json.loads(latest_path.read_text(encoding="utf-8"))
-        report["compare_delta"] = {
-            "core_bytes_delta": core_bytes - int(old.get("core_bytes", core_bytes)),
-            "errors_delta": len(errors) - len(old.get("errors", [])),
-            "baseline_time": old.get("timestamp"),
-        }
-
-    if args.save_baseline:
-        bl_dir.mkdir(parents=True, exist_ok=True)
-        day_path = bl_dir / f"baseline_{datetime.date.today().isoformat()}.json"
-        payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
-        day_path.write_text(payload, encoding="utf-8", newline="\n")
-        latest_path.write_text(payload, encoding="utf-8", newline="\n")
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
-        print(f"=== 规则体系健康体检 ({report['timestamp']}) ===")
-        print(f"规则根: {base}")
-        print(f"核心 01+02: {core_bytes} B / 预算 {budget} B | core_snippet={snip_hash or '缺失'} | git={git_state}")
-        print(f"编码检查: {enc_count} 份 | 症状锚点: {sym_count} 个 | 审计源: {ref_src_count} 份 | 备份目录: {bcount} 个")
-        if "compare_delta" in report:
-            d = report["compare_delta"]
-            print(f"基线对比({d['baseline_time']}): 核心字节 Δ={d['core_bytes_delta']:+d} | 错误数 Δ={d['errors_delta']:+d}")
-        for e in errors:
-            print(f"  [硬故障] {e}")
-        for w in warnings:
-            print(f"  [建议项] {w}")
-        if not errors:
-            print("结论: 硬门禁全部通过" + ("（存在建议项）" if warnings else "（健康）"))
-        else:
-            print(f"结论: 检出 {len(errors)} 项硬故障")
+        print(f"=== 健康体检 ({report['status']}) ===")
+        print(f"规则根: {root} | 检查文件: {enc_cnt} | 红线哈希: {snip_sha} | 症状锚点: {sym_cnt} | 脱敏: {distill_status}")
+        for x in errors:
+            print("  [硬故障] " + x)
+        for x in w_bud:
+            print("  [预算提示] " + x)
+        if not errors and not w_bud:
+            print("结论: 完全健康。")
 
-    if errors or (args.strict and warnings):
+    if errors or (args.strict and w_bud):
         return 1
     return 0
 

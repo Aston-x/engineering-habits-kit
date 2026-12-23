@@ -63,6 +63,11 @@ PLUGIN_SRC="$REPO_ROOT/antigravity-plugin/engineering-habits-kit"
 SKILLS_SRC="$REPO_ROOT/skills"
 MANAGED_MARKER_RE='CORE-RULES-SYNC-BEGIN|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护'
 
+GIT_SSL_ARGS=()
+case "$(uname -s 2>/dev/null || echo unknown)" in
+  MINGW*|MSYS*|CYGWIN*) GIT_SSL_ARGS=(-c http.sslBackend=openssl -c http.version=HTTP/1.1) ;;
+esac
+
 if [ ! -f "$CORE_RULE_FILE" ] || [ ! -f "$AGENTS_MAP_FILE" ] || [ ! -d "$PLUGIN_SRC" ] || [ ! -f "$CATALOG_FILE" ]; then
   echo "[错误] 仓库文件不完整，请在仓库根目录执行本脚本。" >&2
   exit 1
@@ -185,6 +190,58 @@ safe_remove_target() {
   fi
 }
 
+rotate_backups() {
+  local keep="${1:-4}"
+  local base="$TARGET_HOME/.ai-habits-kit/backup"
+  [ -d "$base" ] || return 0
+  local count=0
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    count=$((count + 1))
+    if [ "$count" -gt "$keep" ]; then
+      safe_remove_target "$d"
+    fi
+  done < <(find "$base" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*-[0-9]*' | sort -r)
+}
+
+backup_dir_before_replace() {
+  local dst="$1"
+  [ -e "$dst" ] || [ -L "$dst" ] || return 0
+  if [ -L "$dst" ]; then
+    rm -f "$dst"
+    return 0
+  fi
+  if [ -d "$dst" ]; then
+    local had_entries=0
+    if [ -n "$(ls -A "$dst" 2>/dev/null || true)" ]; then
+      had_entries=1
+    fi
+    local dir_bak_base="$BACKUP_ROOT/dirs"
+    mkdir -p "$dir_bak_base"
+    local flat
+    flat="$(echo "$dst" | sed 's#[/:\\]#_#g; s/^_*//')"
+    local bak_dst="$dir_bak_base/$flat"
+    [ -e "$bak_dst" ] && bak_dst="${bak_dst}_$$"
+    mv "$dst" "$bak_dst"
+    if [ "$had_entries" -eq 1 ] && [ -z "$(ls -A "$bak_dst" 2>/dev/null || true)" ]; then
+      echo "[错误] 备份目录校验为空，拒绝覆盖: $dst -> $bak_dst" >&2
+      exit 1
+    fi
+  else
+    backup_file "$dst"
+    rm -f "$dst"
+  fi
+}
+
+copy_dir_clean() {
+  local src="$1"
+  local dst="$2"
+  backup_dir_before_replace "$dst"
+  mkdir -p "$(dirname "$dst")"
+  cp -R "${src%/}" "$dst"
+  find "$dst" \( -name "__pycache__" -o -name "*.pyc" -o -name ".DS_Store" \) -exec rm -rf {} + 2>/dev/null || true
+}
+
 backup_file() {
   local src="$1"
   if [ -f "$src" ]; then
@@ -233,6 +290,10 @@ print(status)
 PYEOF
   else
     if [ -f "$target" ] && grep -q "$begin_tag" "$target" 2>/dev/null; then
+      if ! grep -q "$end_tag" "$target" 2>/dev/null; then
+        echo "[错误] 目标文件存在未闭合的开始标记，拒绝改写: $target" >&2
+        return 1
+      fi
       local tmp="${target}.tmp.$$"
       awk -v b="$begin_tag" -v e="$end_tag" '
         $0==b {skip=1; next}
@@ -281,8 +342,7 @@ for sd in "${SKILL_TARGETS[@]}"; do
   cnt=0
   for sdir in "$SKILLS_SRC"/*/; do
     sname="$(basename "$sdir")"
-    safe_remove_target "$sd/$sname"
-    cp -R "${sdir%/}" "$sd/$sname"
+    copy_dir_clean "${sdir%/}" "$sd/$sname"
     [ -f "$sd/$sname/SKILL.md" ] && cnt=$((cnt + 1))
   done
   echo "[已确认] 技能集 (${cnt} 个): $sd"
@@ -292,8 +352,7 @@ done
 if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
   PLUGIN_DST="$TARGET_HOME/.gemini/config/plugins/engineering-habits-kit"
   mkdir -p "$(dirname "$PLUGIN_DST")"
-  safe_remove_target "$PLUGIN_DST"
-  cp -R "$PLUGIN_SRC" "$PLUGIN_DST"
+  copy_dir_clean "$PLUGIN_SRC" "$PLUGIN_DST"
 
   NODE_BIN="$(command -v node || true)"
   if [ -n "$NODE_BIN" ]; then
@@ -357,14 +416,14 @@ cat = json.load(open(sys.argv[1], "r", encoding="utf-8"))
 wid = sys.argv[2]
 for p in cat.get("optionalPlugins") or []:
     if p.get("id") == wid and p.get("installKind") == "git-plugin" and p.get("repoUrl") and p.get("pluginDirName"):
-        print(f"{p['pluginDirName']}\t{p['repoUrl']}")
+        ref = str(p.get("ref") or "").strip()
+        commit = str(p.get("commit") or "").strip().lower()
+        print(f"{p['pluginDirName']}\t{p['repoUrl']}\t{ref}\t{commit}")
         break
 PYEOF
   else
-    case "$want_id" in
-      agy-fast) printf "agy-fast\thttps://github.com/INK-Q/agy-fast.git\n" ;;
-      usage-monitor) printf "usage-monitor\thttps://github.com/yuhuan-dev/antigravity-usage-monitor.git\n" ;;
-    esac
+    echo "[提示] 未检测到 Python，无法从 plugins-catalog.json 解析锁定版本。" >&2
+    return 1
   fi
 }
 
@@ -388,10 +447,17 @@ if [ -n "$PLUGINS" ]; then
         echo "[已跳过] $pid: 请在插件选装页面查看引导或使用 Marketplace 卡片安装"
         continue
       fi
-      IFS=$'\t' read -r dir_name repo <<< "$spec_line"
+      IFS=$'\t' read -r dir_name repo pinned_ref pinned_commit <<< "$spec_line"
       dst_opt="$PLUGINS_BASE/$dir_name"
       if [ -d "$dst_opt/.git" ]; then
-        if git -C "$dst_opt" pull --ff-only >/dev/null 2>&1; then
+        if [ -n "$pinned_commit" ]; then
+          cur_sha="$(git -C "$dst_opt" rev-parse HEAD 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+          if [ "$cur_sha" = "$pinned_commit" ]; then
+            echo "[已确认] 选装插件 $pid 已安装且匹配锁定版本 (${pinned_ref:-${pinned_commit:0:8}}): $dst_opt"
+          else
+            echo "[已确认] 选装插件 $pid 已存在仓库（当前 ${cur_sha:0:8}，目录清单锁定 ${pinned_commit:0:8}，保持本地不动）: $dst_opt"
+          fi
+        elif git -C "$dst_opt" pull --ff-only >/dev/null 2>&1; then
           echo "[已确认] 选装插件 $pid 已更新: $dst_opt"
         else
           echo "[已失败] 选装插件 $pid 更新失败: $dst_opt"
@@ -405,8 +471,24 @@ if [ -n "$PLUGINS" ]; then
           HAD_FAILURE=1
         fi
       else
-        if git -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone --filter=blob:none --single-branch "${MIRROR_PREFIX}${repo}" "$dst_opt" >/dev/null 2>&1 && [ -f "$dst_opt/plugin.json" ]; then
-          echo "[已确认] 选装插件 $pid 已安装: $dst_opt"
+        clone_ok=0
+        if [ -n "$pinned_ref" ]; then
+          git ${GIT_SSL_ARGS[@]+"${GIT_SSL_ARGS[@]}"} clone --branch "$pinned_ref" --depth 1 "${MIRROR_PREFIX}${repo}" "$dst_opt" >/dev/null 2>&1 && clone_ok=1
+        else
+          git ${GIT_SSL_ARGS[@]+"${GIT_SSL_ARGS[@]}"} clone --filter=blob:none --single-branch "${MIRROR_PREFIX}${repo}" "$dst_opt" >/dev/null 2>&1 && clone_ok=1
+        fi
+        if [ "$clone_ok" -eq 1 ] && [ -f "$dst_opt/plugin.json" ]; then
+          if [ -n "$pinned_commit" ]; then
+            cur_sha="$(git -C "$dst_opt" rev-parse HEAD 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+            if [ "$cur_sha" = "$pinned_commit" ]; then
+              echo "[已确认] 选装插件 $pid 已安装并校验通过 (${pinned_ref:-${cur_sha:0:8}}): $dst_opt"
+            else
+              echo "[已失败] 选装插件 $pid 提交 SHA 校验不一致（期望 ${pinned_commit:0:8}，实得 ${cur_sha:0:8}）"
+              HAD_FAILURE=1
+            fi
+          else
+            echo "[已确认] 选装插件 $pid 已安装: $dst_opt"
+          fi
         else
           echo "[已失败] 选装插件 $pid 拉取失败（可尝试 --mirror gh-proxy）"
           HAD_FAILURE=1
@@ -427,7 +509,8 @@ if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
 fi
 echo "  - 通用离线选装页：$REPO_ROOT/plugins-portal/index.html"
 echo "  - 终端命令行选装：$PY_LABEL scripts/open_plugin_selector.py --cli"
-[ -d "$BACKUP_ROOT" ] && echo "  - 自动备份位置：$BACKUP_ROOT"
+rotate_backups 4
+[ -d "$BACKUP_ROOT" ] && echo "  - 自动备份位置：$BACKUP_ROOT（最多保留最近 4 份）"
 
 if [ "$OPEN_PORTAL" -eq 1 ]; then
   if command -v xdg-open >/dev/null 2>&1; then

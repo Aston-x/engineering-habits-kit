@@ -1,5 +1,5 @@
 {
-  "version": "1.2.1",
+  "version": "2.0.0",
   "repositoryPlaceholder": "https://github.com/Aston-x/engineering-habits-kit",
   "mirrors": [
     {
@@ -34,12 +34,14 @@
       "description": "将高频搜索、大文件切片大纲、多文件原子修改与并发检查合并为单次局部调用，减少对话轮次与 token 消耗。",
       "homepage": "https://github.com/INK-Q/agy-fast",
       "repoUrl": "https://github.com/INK-Q/agy-fast.git",
+      "ref": "v0.4.0",
+      "commit": "256e4344d716b05d18ad6efd001b4bd69973fd22",
       "pluginDirName": "agy-fast",
       "mcpNpxConfig": {
         "command": "npx",
-        "args": ["-y", "agy-fast", "mcp"]
+        "args": ["-y", "agy-fast@0.4.0", "mcp"]
       },
-      "postInstallNote": "Antigravity 启用后建议开新会话加载 SessionStart 快照；通用 MCP 宿主也可通过 npx -y agy-fast mcp 挂载。"
+      "postInstallNote": "Antigravity 启用后建议开新会话加载 SessionStart 快照；通用 MCP 宿主也可通过 npx -y agy-fast@0.4.0 mcp 挂载。"
     },
     {
       "id": "usage-monitor",
@@ -50,6 +52,8 @@
       "description": "零外部 npm 依赖，实时显示生成速度、TTFT、10 类上下文占比、配额池余量与子代理消耗分析。",
       "homepage": "https://github.com/yuhuan-dev/antigravity-usage-monitor",
       "repoUrl": "https://github.com/yuhuan-dev/antigravity-usage-monitor.git",
+      "ref": "v1.6.6",
+      "commit": "1a00957464a8c5e6e9b538845e9c4a1e32c13f3b",
       "pluginDirName": "usage-monitor",
       "postInstallNote": "安装并启用后重启一次 Antigravity 即可挂载标题栏胶囊与侧栏监控面板。"
     },

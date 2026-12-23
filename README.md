@@ -1,20 +1,28 @@
 # engineering-habits-kit
 
-自用的 AI Agent 规则体系骨干仓库，提供规则同步、核心红线注入、健康体检、脱敏模板与多终端安装脚本，方便按提交记录快速搭建自己的规则体系。
+自用的 AI Agent 规则体系骨干仓库（当前版本 **v2.0.0**），提供精简预算规则骨架、跨工具单一源同步、fail-closed 脱敏门禁、双平台引用审计与多终端安装脚本。
 
-## 包含内容
+## v2.0.0 包含内容
 
 - **规则体系骨干**（`skills/cross-agent-rules-sync/`）：
-  - `sync.py`：参数化同步（`core_rules_snippet.md` 注入、`marker_targets` 受控区块、备份自动轮转、前置引用审计）
-  - `health_check.py`：编码与换行、核心体积预算、红线哈希漂移、`SYMPTOM-INDEX.md` 锚点与死引用体检
-  - `audit_refs.py` / `livefacts.py` / `distill_check.py` / `init_habits_repo.py`
-  - `resources/`：精简通用骨架（`00-INDEX`、`01-纪律`、`02-硬约束`、`15-维护`、`16-蒸馏规则`、`core_rules_snippet.md`、`SYMPTOM-INDEX.md` 模板、`special-topic.example.md`）
-- **常驻底线规则**（`standalone-rules/AGENTS.core.md`）：先读后写、改后回读、危险操作前守卫、最小改动、新鲜验证与 3 次失败熔断、报错先查症状索引。
+  - **精简预算骨架**（`resources/`）：`core_rules_snippet.md`（≤35 行）、`preferences.example.md`（偏好与底线解耦）、`rules/00-INDEX.md`（≤10 行路由）、模块 `A–D`（单模块 ≤80 行）、`topic.example.md`、`SYMPTOM-INDEX.md`、`HANDOFF.template.md`、`evals/E1-E5-rubric.md`、`archive/incidents/`。
+  - **7 个工具脚本**（`scripts/`）：
+    - `sync.py`：单一标记 + `foreign_markers` 跨体系互斥、`--canary` 金丝雀、外置 `backup_root` 轮转、自动生成 `INDEX-DIGEST.md` 与 `ENV-TOOLS.txt`
+    - `health_check.py`：UTF-8 无 BOM + LF、35/10/80 行预算、红线 SHA-256 漂移与真实 Markdown 标题锚点校验
+    - `distill_check.py`：fail-closed 三态脱敏门禁（`CLEAN=0` / `FINDINGS=1` / `INCOMPLETE=2`），支持 `.zip` 产物成员扫描与边界白名单
+    - `audit_refs.py`：Windows / `%ENV%` / POSIX 双平台死引用审计（防截断、缺目标返回 `2`）
+    - `verify_delta.py`：独立增量校验器（供 Stop Hook / `pre-commit`，带连续阻断熔断）
+    - `livefacts.py`：跨平台活事实采集（非 Windows 显式 `UNSUPPORTED`）
+    - `selftest.py`：隔离临时目录全量回归自检（stdlib，净增量为 0）
+- **常驻底线规则**（`standalone-rules/AGENTS.core.md`）：9 条核心工程底线 + 4 个骨干 Skill 路由，默认不绑定个人风格偏好。
 - **其余 3 个通用基础 Skill**（`skills/`）：
-  - `runtime-evidence-debugging`：按运行状态与命令输出排障、对照组校验
-  - `windows-agent-pitfalls`：Windows 编码（BOM/CRLF/LF）、别名与文件路径常见坑，附文本检查脚本
-  - `safe-engineering-verification`：修改校验、白名单边界、最小改动与临时文件清理约定
-- **Antigravity 插件与安装脚本**（`install.bat` / `install.ps1` / `install.sh` + `agents-map.json`）：按标志文件/命令/非空目录严格探测已装 Agent（支持 `--dry-run` 预览，未装 Antigravity 不创建 `.gemini/`），支持 `gh-proxy.com` / `ghproxy.net` 拉取加速。
+  - `runtime-evidence-debugging`：按运行状态与命令输出排障、四态查网络与对照组核验
+  - `windows-agent-pitfalls`：Windows 编码（BOM/CRLF/LF）、别名/管道、提权/桌面与文件系统常见坑
+  - `safe-engineering-verification`：真实退出码校验、隔离测试、白名单边界、清理三层校验与多代理单一写者
+- **安装器与选装插件面板**（`install.bat` / `install.ps1` / `install.sh` + `mcp/server.mjs` + `plugins-catalog.json` + `agents-map.json`）：
+  - 覆写已有 Skill/插件目录前先备份并校验非空，自动轮转保留最近 4 份；
+  - 选装 Git 插件与 `npx` 配置均锁定显式版本与 commit SHA，克隆后校验 `HEAD`；
+  - 仅在命中 Antigravity 时创建 `.gemini/config/plugins/`；`install.sh` 仅在 Windows Git Bash 下附加 `http.sslBackend=openssl`。
 
 ## 拉取与安装
 
@@ -26,9 +34,10 @@ cd engineering-habits-kit
 install.bat
 ```
 
-国内镜像加速并额外安装开源选装插件：
+预览探测结果或国内镜像拉取选装插件：
 
 ```bat
+install.bat -DryRun
 install.bat -Mirror gh-proxy -Plugins agy-fast,usage-monitor
 ```
 
@@ -42,6 +51,6 @@ bash install.sh --mirror gh-proxy
 
 更多参数与各 Agent 路径说明见 [docs/china-agents-commands.md](docs/china-agents-commands.md)。选装插件可在 Antigravity 面板或 [plugins-portal/index.html](plugins-portal/index.html) / `python scripts/open_plugin_selector.py --cli` 查看。
 
-## 说明
+## 许可证与说明
 
-本项目由个人维护，仅提供通用规则体系骨干，不照搬个人具体业务参数；不同系统、终端或 Agent 客户端版本的兼容性无法保证。有问题或建议请提 [Issue](https://github.com/Aston-x/engineering-habits-kit/issues)。
+本项目采用 [MIT License](LICENSE) 开源，由个人维护；不同系统、终端或 Agent 客户端版本的兼容性无法保证。有问题或建议请提 [Issue](https://github.com/Aston-x/engineering-habits-kit/issues)。
