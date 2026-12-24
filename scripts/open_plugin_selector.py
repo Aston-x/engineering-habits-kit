@@ -37,6 +37,18 @@ def _git_ssl_args():
     return ["-c", "http.sslBackend=openssl", "-c", "http.version=HTTP/1.1"] if os.name == "nt" else []
 
 
+def _is_valid_plugin_dir(plugin_dir):
+    manifest = os.path.join(plugin_dir, "plugin.json")
+    if not os.path.isdir(plugin_dir) or not os.path.isfile(manifest):
+        return False
+    try:
+        with open(manifest, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return isinstance(data, dict) and isinstance(data.get("name"), str) and bool(data["name"].strip())
+    except Exception:
+        return False
+
+
 def _git_head_sha(repo_dir):
     r = subprocess.run(["git", "-C", repo_dir, "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8", errors="replace")
     return r.stdout.strip().lower() if r.returncode == 0 else ""
@@ -89,10 +101,10 @@ def install_via_cli(ids, mirror_id):
                 continue
             r = subprocess.run(["git", "-C", dst, "pull", "--ff-only"])
         elif os.path.isdir(dst):
-            if os.path.isfile(os.path.join(dst, "plugin.json")):
+            if _is_valid_plugin_dir(dst):
                 print(f"[已存在] {pid} -> {dst}")
                 continue
-            print(f"[已失败] {pid}: 目标目录已存在但既非 Git 仓库也不含 plugin.json ({dst})", file=sys.stderr)
+            print(f"[已失败] {pid}: 目标目录已存在但既非 Git 仓库也不含合法 plugin.json ({dst})", file=sys.stderr)
             failed += 1
             continue
         else:
@@ -102,7 +114,7 @@ def install_via_cli(ids, mirror_id):
                 ["clone", "--filter=blob:none", "--single-branch", url, dst]
             )
             r = subprocess.run(clone_args)
-            if r.returncode != 0 or not os.path.isfile(os.path.join(dst, "plugin.json")):
+            if r.returncode != 0 or not _is_valid_plugin_dir(dst):
                 shutil.rmtree(dst, ignore_errors=True)
                 print(f"[已失败] {pid} 拉取失败（rc={r.returncode}，已清理半成品目录，可尝试 --mirror gh-proxy 或检查代理状态）", file=sys.stderr)
                 failed += 1
@@ -129,7 +141,7 @@ def install_via_cli(ids, mirror_id):
 def main():
     cat = load_catalog()
     valid_mirrors = [m["id"] for m in cat.get("mirrors", [])] or ["direct"]
-    parser = argparse.ArgumentParser(description=f"插件选装页面启动器与终端选装工具 (v{cat.get('version', '2.0.1')})")
+    parser = argparse.ArgumentParser(description=f"插件选装页面启动器与终端选装工具 (v{cat.get('version', '2.0.2')})")
     parser.add_argument("--cli", action="store_true", help="在终端列出或安装选装插件，不打开页面")
     parser.add_argument("--install", nargs="*", default=[], help="指定要安装的开源插件 ID（配合 --cli）")
     parser.add_argument("--mirror", default=valid_mirrors[0], choices=valid_mirrors, help="GitHub 拉取路线")
@@ -139,7 +151,7 @@ def main():
         return install_via_cli(args.install, args.mirror)
 
     if args.cli:
-        print(f"=== 必装本体插件 (v{cat.get('version', '2.0.1')}) ===")
+        print(f"=== 必装本体插件 (v{cat.get('version', '2.0.2')}) ===")
         print(f"  * {cat['corePlugin']['id']} - {cat['corePlugin']['name']}")
         print("\n=== 可选装插件清单 ===")
         for p in cat.get("optionalPlugins", []):

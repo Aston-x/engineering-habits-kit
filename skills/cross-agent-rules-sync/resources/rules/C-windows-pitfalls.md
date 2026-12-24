@@ -11,7 +11,7 @@
 
 ## 编码、行尾与脚本规范 {#encoding-and-scripts}
 
-- **三类文件铁律**：规则与源码默认 UTF-8 无 BOM + 纯 LF；`.bat`/`.cmd` 纯 ASCII + 纯 CRLF（若须输出中文，用 UTF-8 + CRLF + `chcp 65001 >nul 2>&1`，仅需不污染调用方控制台时还原 `OLD_CP`）；含非 ASCII 的 `.ps1` 须 UTF-8 带 BOM + CRLF；`.sh` 必须纯 LF 且 Git 索引记录 `100755`。
+- **三类文件铁律**：规则与源码默认 UTF-8 无 BOM + 纯 LF；`.bat`/`.cmd` 纯 ASCII + 纯 CRLF（若须输出中文，用 UTF-8 无 BOM + CRLF + `chcp 65001 >nul 2>&1`，或 GBK + `chcp 936`，仅需不污染调用方控制台时还原 `OLD_CP`）；含非 ASCII 的 `.ps1` 须 UTF-8 带 BOM + CRLF；`.sh` 必须纯 LF 且 Git 索引记录 `100755`。
 - **批处理薄壳透传**：`.bat` 入口禁用 `EnableDelayedExpansion`（会吞路径中的 `!`），禁用 `%1` 循环（逗号会被拆分为多个参数），统一用 `%*` 原样转发给核心脚本。
 - **控制台与 stdio 编码**：走管道/stdio 的 Python（如 MCP）设 `PYTHONUTF8=1` 与 `PYTHONIOENCODING=utf-8`；重定向日志时启动即 `sys.stdout.reconfigure(encoding="utf-8", errors="replace")`（stderr 同），防 GBK 遇中文标点崩溃。
 - **写文本防损坏**：配置类文件局部精准修改并原子替换，禁止在含注释行正则上加 `re.S`；`re.sub` 替换串警惕转义，优先 `str.replace` 或 lambda；Python 路径字符串防 `\0` 八进制变 NUL（用 `r` 前缀或双反斜杠，批改规则按字节 `rb`/`wb` 校验零 CRLF/BOM/NUL/U+FFFD）。

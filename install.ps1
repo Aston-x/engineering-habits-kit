@@ -9,6 +9,7 @@
 [CmdletBinding()]
 param(
     [switch]$Interactive,
+    [switch]$Elevate,
     [switch]$NoElevate,
     [switch]$DryRun,
     [string]$LogFile = "",
@@ -38,6 +39,7 @@ if ($RawExtraArgs -and $RawExtraArgs.Count -gt 0) {
             "--help"        { $Help = $true; $i++; continue }
             "-h"            { $Help = $true; $i++; continue }
             "--dry-run"     { $DryRun = $true; $i++; continue }
+            "--elevate"     { $Elevate = $true; $i++; continue }
             "--no-elevate"  { $NoElevate = $true; $i++; continue }
             "--interactive" { $Interactive = $true; $i++; continue }
             "--open-portal" { $OpenPortal = $true; $i++; continue }
@@ -68,15 +70,10 @@ if ($RawExtraArgs -and $RawExtraArgs.Count -gt 0) {
     }
 }
 
-$ValidMirrors = @("direct", "gh-proxy", "ghproxy-net")
-if ($ValidMirrors -notcontains $Mirror) {
-    throw "不支持的 Mirror 值: $Mirror（可选: direct|gh-proxy|ghproxy-net）"
-}
-
 if ($Help) {
     Write-Output @"
 工程纪律与排障技能套件 —— Windows 安装器用法：
-  .\install.bat [参数]            推荐入口（自动处理代码页、参数透传与按需提权）
+  .\install.bat [参数]            推荐入口（自动处理代码页与参数透传，默认当前用户态安装）
   .\install.ps1 [参数]            直接通过 PowerShell 安装
 
 常用参数（兼容 --xxx 与 -Xxx）：
@@ -87,7 +84,8 @@ if ($Help) {
   -Interactive / --interactive              进入交互挑选模式（仅 Antigravity 命中时）
   -OpenPortal / --open-portal               安装后打开离线选装插件页
   -HomeOverride / --home <路径>             覆盖默认目标用户主目录
-  -NoElevate / --no-elevate                 跳过自动提权，以当前用户态安装
+  -Elevate / --elevate                      显式请求管理员提权安装（默认当前用户态安装）
+  -NoElevate / --no-elevate                 显式禁用提权，保持当前用户态安装（兼容旧参数）
 "@
     exit 0
 }
@@ -110,19 +108,21 @@ function Quote-Arg {
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $IsAdmin = Test-IsAdmin
 
-# 按需自动提权：DryRun / Help / NoElevate / 已是管理员 / 已处于提权回调(LogFile 非空) 时绝不弹 UAC
-if (-not $IsAdmin -and -not $NoElevate -and -not $DryRun -and -not $LogFile) {
+# 仅在显式传入 -Elevate / --elevate 且非 DryRun / Help / NoElevate / 已是管理员 / 回调态时提权
+if ($Elevate -and -not $IsAdmin -and -not $NoElevate -and -not $DryRun -and -not $LogFile) {
     $tempLog = Join-Path $env:TEMP ("habits_install_" + [Guid]::NewGuid().ToString("N") + ".log")
-    $elevArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Quote-Arg $MyInvocation.MyCommand.Path), "-LogFile", (Quote-Arg $tempLog), "-Mirror", (Quote-Arg $Mirror))
+    $effectiveHome = if ($HomeOverride) { $HomeOverride } else { $env:USERPROFILE }
+    $elevArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Quote-Arg $MyInvocation.MyCommand.Path), "-LogFile", (Quote-Arg $tempLog), "-Mirror", (Quote-Arg $Mirror), "-HomeOverride", (Quote-Arg $effectiveHome))
     if ($Interactive) { $elevArgs += "-Interactive" }
     if ($OpenPortal) { $elevArgs += "-OpenPortal" }
-    if ($HomeOverride) { $elevArgs += @("-HomeOverride", (Quote-Arg $HomeOverride)) }
     if ($Agents -and $Agents.Count -gt 0) { $elevArgs += @("-Agents", (Quote-Arg ($Agents -join ","))) }
     if ($Plugins -and $Plugins.Count -gt 0) { $elevArgs += @("-Plugins", (Quote-Arg ($Plugins -join ","))) }
 
+    $pwshCmd = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+    $elevExe = if ($pwshCmd -and $pwshCmd.Source) { $pwshCmd.Source } else { "powershell.exe" }
     Write-Output "[提示] 正在尝试提权安装（取消 UAC 或受策略限制将自动降级为当前用户级安装）..."
     try {
-        $proc = Start-Process -FilePath "powershell.exe" -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList $elevArgs
+        $proc = Start-Process -FilePath $elevExe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList $elevArgs
         if (Test-Path -LiteralPath $tempLog) {
             $logContent = [System.IO.File]::ReadAllText($tempLog, (New-Object System.Text.UTF8Encoding($false)))
             $lines = $logContent -split "`r?`n"
@@ -146,6 +146,8 @@ $Timestamp = (Get-Date).ToString("yyyyMMdd-HHmmss-fff") + "_$PID"
 $BackupRoot = Join-Path $TargetHome ".ai-habits-kit\backup\$Timestamp"
 $Script:Logs = New-Object System.Collections.Generic.List[string]
 $Script:HadFailure = $false
+$Script:TxActions = New-Object System.Collections.Generic.List[hashtable]
+$Script:CoreCommitted = $false
 $ManagedMarkerRegex = "CORE-RULES-SYNC-BEGIN|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护"
 
 function Write-Log {
@@ -183,11 +185,64 @@ function Flush-And-Exit {
 
 function Backup-IfExists {
     param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path)) { return }
+    if (-not (Test-Path -LiteralPath $Path)) { return "" }
     [System.IO.Directory]::CreateDirectory($BackupRoot) | Out-Null
     $safeName = ($Path -replace '[:\\/]+', '_').Trim('_')
     $dst = Join-Path $BackupRoot $safeName
     [System.IO.File]::Copy($Path, $dst, $true)
+    return $dst
+}
+
+function Add-TxAction {
+    param([string]$Kind, [string]$Dst, [string]$Bak = "")
+    $Script:TxActions.Add(@{ Kind = $Kind; Dst = $Dst; Bak = $Bak }) | Out-Null
+}
+
+function Invoke-TxRollback {
+    if ($Script:TxActions.Count -eq 0) { return }
+    Write-Log ("[事务回滚] 核心安装未完成，正在逆序回滚 {0} 项改动..." -f $Script:TxActions.Count)
+    for ($i = $Script:TxActions.Count - 1; $i -ge 0; $i--) {
+        $act = $Script:TxActions[$i]
+        try {
+            if ($act.Kind -eq "restore_dir") {
+                if (Test-Path -LiteralPath $act.Dst) { Remove-TreeNoFollow -Path $act.Dst }
+                if ($act.Bak -and (Test-Path -LiteralPath $act.Bak)) {
+                    $parent = Split-Path -Parent $act.Dst
+                    if (-not [string]::IsNullOrEmpty($parent)) { [System.IO.Directory]::CreateDirectory($parent) | Out-Null }
+                    Move-Item -LiteralPath $act.Bak -Destination $act.Dst
+                }
+            } elseif ($act.Kind -eq "restore_file") {
+                if ($act.Bak -and (Test-Path -LiteralPath $act.Bak)) {
+                    $parent = Split-Path -Parent $act.Dst
+                    if (-not [string]::IsNullOrEmpty($parent)) { [System.IO.Directory]::CreateDirectory($parent) | Out-Null }
+                    [System.IO.File]::Copy($act.Bak, $act.Dst, $true)
+                }
+            } elseif ($act.Kind -eq "remove_new") {
+                if (Test-Path -LiteralPath $act.Dst) { Remove-TreeNoFollow -Path $act.Dst }
+            } elseif ($act.Kind -eq "remove_empty_dir") {
+                if (Test-Path -LiteralPath $act.Dst -PathType Container) {
+                    $anyLeft = Get-ChildItem -LiteralPath $act.Dst -Force -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if (-not $anyLeft) { [System.IO.Directory]::Delete($act.Dst, $false) }
+                }
+            }
+        } catch {
+            Write-Log ("[回滚警告] 还原失败 {0}: {1}" -f $act.Dst, $_.Exception.Message)
+        }
+    }
+    $Script:TxActions.Clear()
+}
+
+function Test-ValidPluginDir {
+    param([string]$Dir)
+    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return $false }
+    $manifest = Join-Path $Dir "plugin.json"
+    if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { return $false }
+    try {
+        $obj = Read-Utf8Safe -Path $manifest | ConvertFrom-Json
+        return ($null -ne $obj -and $obj.PSObject.Properties.Name -contains "name" -and -not [string]::IsNullOrWhiteSpace([string]$obj.name))
+    } catch {
+        return $false
+    }
 }
 
 function Remove-TreeNoFollow {
@@ -224,13 +279,16 @@ function Rotate-Backups {
 }
 
 function Copy-DirClean {
-    param([string]$Src, [string]$Dst)
+    param([string]$Src, [string]$Dst, [switch]$RecordTx)
     $backedUpPath = ""
+    $existedAsDir = $false
+    $backedUpFile = ""
     if (Test-Path -LiteralPath $Dst) {
         $item = Get-Item -LiteralPath $Dst -Force
         if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
             Remove-TreeNoFollow -Path $Dst
         } elseif ($item.PSIsContainer) {
+            $existedAsDir = $true
             $srcHasFiles = $null -ne (Get-ChildItem -LiteralPath $Dst -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
             $dirBakBase = Join-Path $BackupRoot "dirs"
             [System.IO.Directory]::CreateDirectory($dirBakBase) | Out-Null
@@ -247,7 +305,7 @@ function Copy-DirClean {
                 }
             }
         } else {
-            Backup-IfExists -Path $Dst
+            $backedUpFile = Backup-IfExists -Path $Dst
             Remove-TreeNoFollow -Path $Dst
         }
     }
@@ -265,6 +323,15 @@ function Copy-DirClean {
                 $parent = Split-Path -Parent $target
                 [System.IO.Directory]::CreateDirectory($parent) | Out-Null
                 [System.IO.File]::Copy($_.FullName, $target, $true)
+            }
+        }
+        if ($RecordTx) {
+            if ($existedAsDir -and $backedUpPath) {
+                Add-TxAction -Kind "restore_dir" -Dst $Dst -Bak $backedUpPath
+            } elseif ($backedUpFile) {
+                Add-TxAction -Kind "restore_file" -Dst $Dst -Bak $backedUpFile
+            } else {
+                Add-TxAction -Kind "remove_new" -Dst $Dst
             }
         }
     } catch {
@@ -292,7 +359,7 @@ function Upsert-RuleMarkerBlock {
         if ($existing -match $ManagedMarkerRegex) {
             return "SKIPPED_SYNC"
         }
-        Backup-IfExists -Path $TargetPath
+        $bakPath = Backup-IfExists -Path $TargetPath
         $norm = $existing -replace "`r`n", "`n"
         $pattern = [regex]::Escape($beginTag) + "[\s\S]*?" + [regex]::Escape($endTag) + "\n?"
         if ($norm -match $pattern) {
@@ -304,9 +371,11 @@ function Upsert-RuleMarkerBlock {
             $updated = $sep + $block
         }
         Write-Utf8NoBomLf -Path $TargetPath -Text $updated
+        Add-TxAction -Kind "restore_file" -Dst $TargetPath -Bak $bakPath
         return "UPDATED"
     } else {
         Write-Utf8NoBomLf -Path $TargetPath -Text $block
+        Add-TxAction -Kind "remove_new" -Dst $TargetPath
         return "CREATED"
     }
 }
@@ -382,6 +451,10 @@ try {
     if (-not (Test-Path -LiteralPath $CoreRulePath)) { throw "缺少 standalone-rules\AGENTS.core.md" }
 
     $Catalog = Read-Utf8Safe -Path $CatalogPath | ConvertFrom-Json
+    $ValidMirrors = @($Catalog.mirrors | ForEach-Object { [string]$_.id })
+    if ($ValidMirrors -notcontains $Mirror) {
+        throw ("不支持的 Mirror 值: {0}（可选: {1}）" -f $Mirror, ($ValidMirrors -join "|"))
+    }
     $AgentsMap = Read-Utf8Safe -Path $AgentsMapPath | ConvertFrom-Json
     $CoreRuleText = Read-Utf8Safe -Path $CoreRulePath
 
@@ -466,9 +539,13 @@ try {
 
     $SkillFolders = Get-ChildItem -LiteralPath $SkillsSrc -Directory | Sort-Object Name
     foreach ($sd in $SkillDirs) {
+        if (-not (Test-Path -LiteralPath $sd)) {
+            [System.IO.Directory]::CreateDirectory($sd) | Out-Null
+            Add-TxAction -Kind "remove_empty_dir" -Dst $sd
+        }
         foreach ($sf in $SkillFolders) {
             $dstSkill = Join-Path $sd $sf.Name
-            Copy-DirClean -Src $sf.FullName -Dst $dstSkill
+            Copy-DirClean -Src $sf.FullName -Dst $dstSkill -RecordTx
         }
         $okAll = $true
         foreach ($sf in $SkillFolders) {
@@ -481,7 +558,7 @@ try {
     # 4. 仅在目标包含 Antigravity 时部署本体插件（从单一源实时组装）
     if ($ShouldInstallAntigravityPlugin) {
         $PluginDst = Join-Path $TargetHome ".gemini\config\plugins\engineering-habits-kit"
-        Copy-DirClean -Src $PluginSrc -Dst $PluginDst
+        Copy-DirClean -Src $PluginSrc -Dst $PluginDst -RecordTx
         Copy-DirClean -Src $SkillsSrc -Dst (Join-Path $PluginDst "skills")
         [System.IO.Directory]::CreateDirectory((Join-Path $PluginDst "mcp")) | Out-Null
         [System.IO.File]::Copy((Join-Path $RepoRoot "mcp\server.mjs"), (Join-Path $PluginDst "mcp\server.mjs"), $true)
@@ -504,7 +581,7 @@ try {
             Write-Utf8NoBomLf -Path $McpCfgPath -Text ($mcpJson + "`n")
         }
 
-        $VerifyPluginOk = (Test-Path -LiteralPath (Join-Path $PluginDst "plugin.json")) `
+        $VerifyPluginOk = (Test-ValidPluginDir -Dir $PluginDst) `
             -and (Test-Path -LiteralPath (Join-Path $PluginDst "mcp\server.mjs")) `
             -and (Test-Path -LiteralPath (Join-Path $PluginDst "assets\plugins-catalog.json")) `
             -and (Test-Path -LiteralPath (Join-Path $PluginDst "assets\agents-map.json")) `
@@ -518,16 +595,22 @@ try {
 
     # 5. 落实目标 Agent 常驻规则（检测到受控托管标记则跳过）
     foreach ($a in $TargetAgents) {
+        if ($a.Id -eq "antigravity" -and $ShouldInstallAntigravityPlugin -and -not (Test-Path -LiteralPath $a.RulePath)) {
+            Write-Log ("[已跳过] Antigravity 全局 GEMINI.md（已由本体插件 rules/AGENTS.md 注入常驻底线，避免双重占用上下文）: {0}" -f $a.RulePath)
+            continue
+        }
         if ($a.RuleKind -eq "standalone") {
+            $bakPath = ""
             if (Test-Path -LiteralPath $a.RulePath) {
                 $oldTxt = Read-Utf8Safe -Path $a.RulePath
                 if ($oldTxt -match $ManagedMarkerRegex) {
                     Write-Log ("[已跳过] {0} 硬规则（检测到外部同步托管标记）: {1}" -f $a.Name, $a.RulePath)
                     continue
                 }
-                Backup-IfExists -Path $a.RulePath
+                $bakPath = Backup-IfExists -Path $a.RulePath
             }
             Write-Utf8NoBomLf -Path $a.RulePath -Text $CoreRuleText
+            if ($bakPath) { Add-TxAction -Kind "restore_file" -Dst $a.RulePath -Bak $bakPath } else { Add-TxAction -Kind "remove_new" -Dst $a.RulePath }
             $ok = Test-Path -LiteralPath $a.RulePath
             if (-not $ok) { $Script:HadFailure = $true }
             Write-Log ("[{0}] {1} 独立硬规则: {2}" -f ($(if ($ok) { "已确认" } else { "已失败" }), $a.Name, $a.RulePath))
@@ -543,6 +626,12 @@ try {
             }
         }
     }
+
+    # 核心安装阶段校验通过则提交事务；否则立刻逆序回滚全部核心改动
+    if ($Script:HadFailure) {
+        throw "核心安装阶段存在失败项，触发整事务回滚"
+    }
+    $Script:CoreCommitted = $true
 
     # 6. 交互挑选或命令行指定的选装插件安装（仅在命中 Antigravity 时写入 .gemini）
     $ChosenIds = New-Object System.Collections.Generic.List[string]
@@ -610,11 +699,11 @@ try {
                         }
                     }
                 } elseif (Test-Path -LiteralPath $dstOpt) {
-                    if (Test-Path -LiteralPath (Join-Path $dstOpt "plugin.json")) {
-                        Write-Log ("[已跳过] 选装插件 {0}: 目标已存在且含 plugin.json（保持不动）: {1}" -f $cid, $dstOpt)
+                    if (Test-ValidPluginDir -Dir $dstOpt) {
+                        Write-Log ("[已跳过] 选装插件 {0}: 目标已存在且含合法 plugin.json（保持不动）: {1}" -f $cid, $dstOpt)
                     } else {
                         $Script:HadFailure = $true
-                        Write-Log ("[已失败] 选装插件 {0}: 目标目录已存在但既非 Git 仓库也不含 plugin.json，请先清理后再装: {1}" -f $cid, $dstOpt)
+                        Write-Log ("[已失败] 选装插件 {0}: 目标目录已存在但既非 Git 仓库也不含合法 plugin.json，请先清理后再装: {1}" -f $cid, $dstOpt)
                     }
                 } else {
                     if ($pinnedRef) {
@@ -622,7 +711,7 @@ try {
                     } else {
                         $outGit = & git.exe -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone --filter=blob:none --single-branch $cloneUrl $dstOpt 2>&1
                     }
-                    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $dstOpt "plugin.json"))) {
+                    if ($LASTEXITCODE -ne 0 -or -not (Test-ValidPluginDir -Dir $dstOpt)) {
                         Remove-TreeNoFollow -Path $dstOpt
                         $Script:HadFailure = $true
                         Write-Log ("[已失败] 选装插件 {0} 拉取失败并已清理残留目录 (rc={1}): {2}" -f $cid, $LASTEXITCODE, (($outGit -join " ").Trim()))
@@ -668,6 +757,9 @@ try {
 
     Flush-And-Exit $(if ($Script:HadFailure) { 1 } else { 0 })
 } catch {
+    if (-not $Script:CoreCommitted) {
+        Invoke-TxRollback
+    }
     Write-Log ("[已失败] 安装中断: {0}" -f $_.Exception.Message)
     Flush-And-Exit 1
 }

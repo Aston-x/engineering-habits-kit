@@ -123,15 +123,24 @@ def _proxy_state(cfg):
         return "环境变量代理=" + (",".join(env_hits) if env_hits else "无") + " | TUN=UNSUPPORTED"
 
     enable = "UNKNOWN"
+    proxy_srv = ""
     try:
         import winreg
         subkey = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as key:
             enable = str(winreg.QueryValueEx(key, "ProxyEnable")[0])
+            try:
+                proxy_srv = str(winreg.QueryValueEx(key, "ProxyServer")[0])
+            except OSError:
+                proxy_srv = ""
     except Exception:
         pass
 
     port = cfg.get("proxy_port")
+    if not port and proxy_srv:
+        m_p = re.search(r":(\d{2,5})", proxy_srv)
+        if m_p:
+            port = int(m_p.group(1))
     listening = "未配置"
     if port:
         try:
@@ -164,8 +173,10 @@ def _proxy_state(cfg):
     tun = []
     tun_err = ""
     kws = cfg.get("tun_keywords") or []
-    pwsh = shutil.which("pwsh.exe") or shutil.which("pwsh")
-    if kws and pwsh:
+    ps_bin = shutil.which("pwsh.exe") or shutil.which("pwsh") or shutil.which("powershell.exe")
+    if kws and not ps_bin:
+        tun_err = "UNKNOWN(无可用PowerShell)"
+    elif kws and ps_bin:
         pattern = "|".join(kws)
         ps = (
             "Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and "
@@ -175,7 +186,7 @@ def _proxy_state(cfg):
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             r = subprocess.run(
-                [pwsh, "-NoProfile", "-NonInteractive", "-Command", ps],
+                [ps_bin, "-NoProfile", "-NonInteractive", "-Command", ps],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=15, creationflags=flags,
             )
@@ -190,6 +201,8 @@ def _proxy_state(cfg):
         verdict = "走代理(TUN 全局)"
     elif tun_err:
         verdict = "UNKNOWN(TUN查询失败)"
+    elif enable == "1" and listening == "否":
+        verdict = "异常(ProxyEnable=1但代理端口未监听·假在线)"
     elif enable == "1" and (listening == "是" or not port):
         verdict = "走代理(系统代理)"
     else:

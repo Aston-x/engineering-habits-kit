@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""engineering-habits-kit v2.0.1 全量自动化回归测试（纯 stdlib，临时目录自回收净增量为 0）。"""
+"""engineering-habits-kit v2.0.2 全量自动化回归测试（纯 stdlib，临时目录自回收净增量为 0）。"""
 
 import atexit
 import json
@@ -21,6 +21,7 @@ ROOT = BASE_DIR / "resources" if (not (BASE_DIR / "rules").is_dir() and (BASE_DI
 sys.path.insert(0, str(SCRIPTS))
 
 import audit_refs  # noqa: E402
+import command_guard  # noqa: E402
 import distill_check  # noqa: E402
 import livefacts  # noqa: E402
 
@@ -75,6 +76,28 @@ def test_distill_fail_closed():
     st, _ = distill_check.scan_target(str(bad_d))
     assert st == "INCOMPLETE", st
 
+    # 4.5 私钥后缀、二进制容器、GitBash/WSL 路径、AI Key、大小写不敏感敏感词
+    ext_d = _mk_temp("ah2_ext_")
+    (ext_d / "server.key").write_text("dummy\n", encoding="utf-8")
+    (ext_d / "id_rsa").write_text("dummy\n", encoding="utf-8")
+    (ext_d / "note.md").write_text(
+        "p=" + "/c/" + "Users" + "/alice/a.txt\n"
+        + "k=" + "AIza" + "0" * 35 + "\n"
+        + "w=secretword\n",
+        encoding="utf-8",
+    )
+    wfile = ext_d / "words.txt"
+    wfile.write_text("SecretWord\n", encoding="utf-8")
+    (ext_d / "app.sqlite").write_bytes(b"SQLite format 3\x00")
+    st, info = distill_check.scan_target(str(ext_d), words_path=str(wfile))
+    hit_cats = {cat for _, hs in info["findings"] for _, cat, _ in hs}
+    assert st == "FINDINGS", info
+    assert any("GitBash/WSL" in c for c in hit_cats), hit_cats
+    assert any("Gemini" in c for c in hit_cats), hit_cats
+    assert any("敏感词" in c for c in hit_cats), hit_cats
+    assert any("密钥容器" in c for c in hit_cats), hit_cats
+    assert distill_check._is_scannable_name("server.key") and distill_check._is_scannable_name("id_rsa")
+
     # 5. 自扫纯通用骨架文件与目录必须 CLEAN（排除本机私有 config.json / summaries / 生成物）
     for rel in ("README.md", "core_rules_snippet.md", "SYMPTOM-INDEX.md", "preferences.example.md", "HANDOFF.template.md", "rules", "evals", "archive"):
         target = ROOT / rel
@@ -108,6 +131,19 @@ def test_audit_refs():
     rc = audit_refs.audit(root=str(td), quiet=True)
     assert rc == 1, f"预期检出死引用返回 1，实得 {rc}"
 
+    # 2.5 正斜杠 Windows 路径、全大写 %ENV% 与仓库内失效相对路径检出
+    td2 = _mk_temp("ah2_refs2_")
+    rdir2 = td2 / "rules"
+    rdir2.mkdir()
+    (rdir2 / "01-extra.md").write_text(
+        "fwd " + "G:" + "/__no_such_ehk_dir__/a.md\n"
+        + "env %LOCALAPPDATA%/__no_such_ehk_dir_12345__\n"
+        + "rel `rules/no-such-mod.md`\n",
+        encoding="utf-8",
+    )
+    rc2 = audit_refs.audit(root=str(td2), quiet=True)
+    assert rc2 == 1, f"预期检出扩展死引用返回 1，实得 {rc2}"
+
     # 3. 本仓库自身 -> exit 0
     assert audit_refs.audit(root=str(ROOT), quiet=True) == 0
     print("[PASS] audit_refs 缺目标报错/带点目录/词法跳过/%ENV%展开/自审 全部通过")
@@ -116,13 +152,16 @@ def test_audit_refs():
 def test_sync_canary_backup_and_foreign():
     td = _mk_temp("ah2_sync_")
     shutil.copytree(ROOT / "rules", td / "rules")
+    shutil.copytree(SCRIPTS, td / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy2(ROOT / "core_rules_snippet.md", td / "core_rules_snippet.md")
     shutil.copy2(ROOT / "SYMPTOM-INDEX.md", td / "SYMPTOM-INDEX.md")
 
     canary_ep = td / "ep_canary.md"
     other_ep = td / "ep_other.md"
     foreign_ep = td / "ep_foreign.md"
-    foreign_ep.write_text("<!-- BEGIN: engineering-habits-core -->\ncustom\n", encoding="utf-8")
+    foreign_ep.write_text("<!-- managed-by-external -->\ncustom\n", encoding="utf-8")
+    adopt_ep = td / "ep_adopt.md"
+    adopt_ep.write_text("<!-- BEGIN: engineering-habits-core -->\nold\n<!-- END: engineering-habits-core -->\n", encoding="utf-8")
     ext_backup = td / "ext_backup"
 
     cfg = {
@@ -136,8 +175,9 @@ def test_sync_canary_backup_and_foreign():
             str(foreign_ep): str(td / "rules" / "00-INDEX.md"),
         },
         "summary_sources": {},
-        "marker_targets": [],
-        "foreign_markers": ["BEGIN: engineering-habits-core"],
+        "marker_targets": [str(adopt_ep)],
+        "adopt_markers": ["BEGIN: engineering-habits-core"],
+        "foreign_markers": ["managed-by-external"],
         "envtools_exclude_prefixes": ["00-", "topic."],
     }
     (td / "config.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
@@ -149,25 +189,30 @@ def test_sync_canary_backup_and_foreign():
     assert (td / "INDEX-DIGEST.md").exists() and (td / "ENV-TOOLS.txt").exists()
     assert ext_backup.is_dir() and (ext_backup / "last" / "manifest.json").is_file()
 
-    # 全量同步：other 被写入，foreign 被互斥跳过，且 --check 也跳过 foreign 不误报
+    # 全量同步：other 被写入，adopt 被平滑接管且无旧标记残留，foreign 被互斥跳过，且 --check 也跳过 foreign 不误报
     r2 = subprocess.run([sys.executable, str(SCRIPTS / "sync.py"), "--root", str(td)], capture_output=True, text=True, encoding="utf-8")
     assert r2.returncode == 0, r2.stdout + r2.stderr
     assert other_ep.exists() and "custom" in foreign_ep.read_text(encoding="utf-8")
     assert "CORE-RULES-SYNC-BEGIN" not in foreign_ep.read_text(encoding="utf-8")
+    adopt_txt = adopt_ep.read_text(encoding="utf-8")
+    assert "CORE-RULES-SYNC-BEGIN" in adopt_txt and "BEGIN: engineering-habits-core" not in adopt_txt
 
     r_chk = subprocess.run([sys.executable, str(SCRIPTS / "sync.py"), "--root", str(td), "--check"], capture_output=True, text=True, encoding="utf-8")
     assert r_chk.returncode == 0, r_chk.stdout + r_chk.stderr
 
-    # manifest 含 sha256 且 --restore 可正常恢复
+    # manifest 含 sha256 与 created_targets 且 --restore 可正常恢复并清理新建入口
     man = json.loads((ext_backup / "last" / "manifest.json").read_text(encoding="utf-8"))
     assert all("sha256" in f for f in man.get("files", [])), man
-    r_res = subprocess.run([sys.executable, str(SCRIPTS / "sync.py"), "--root", str(td), "--restore"], capture_output=True, text=True, encoding="utf-8")
-    assert r_res.returncode == 0, r_res.stdout + r_res.stderr
+    assert str(other_ep) in man.get("created_targets", []), man
 
-    # 健康体检空白归一化校验
+    # 健康体检空白归一化与联动校验（在 --restore 前运行）
     r3 = subprocess.run([sys.executable, str(SCRIPTS / "health_check.py"), "--root", str(td)], capture_output=True, text=True, encoding="utf-8")
     assert r3.returncode == 0, r3.stdout + r3.stderr
-    print("[PASS] sync 金丝雀/外部备份sha256/恢复/跨体系互斥(--check)/自动生成索引/健康体检 全部通过")
+
+    r_res = subprocess.run([sys.executable, str(SCRIPTS / "sync.py"), "--root", str(td), "--restore"], capture_output=True, text=True, encoding="utf-8")
+    assert r_res.returncode == 0, r_res.stdout + r_res.stderr
+    assert not other_ep.exists(), "预期 --restore 自动清理首次新建的入口文件"
+    print("[PASS] sync 金丝雀/外部备份sha256/平滑接管/新建回滚/跨体系互斥/自动生成索引/健康体检 全部通过")
 
 
 def test_verify_delta_breaker():
@@ -201,7 +246,67 @@ def test_verify_delta_breaker():
         capture_output=True, text=True, encoding="utf-8",
     )
     assert r5.returncode == 0 and "已解除熔断锁存" in r5.stdout, (r5.returncode, r5.stdout)
-    print("[PASS] verify_delta 增量语法校验与 3 次熔断停止转人工(exit 3)锁存/解锁 通过")
+
+    # 不同文件首次报错不连坐触发熔断
+    other_bad = td / "other_bad.py"
+    other_bad.write_text("def g(\n", encoding="utf-8")
+    st2 = td / "state2.json"
+    for f_cur in (bad, other_bad):
+        f_cur.write_text("def x(\n", encoding="utf-8")
+    r_a = subprocess.run(
+        [sys.executable, str(SCRIPTS / "verify_delta.py"), "--root", str(td), "--files", str(bad), "--state-file", str(st2), "--max-blocks", "2"],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    r_b = subprocess.run(
+        [sys.executable, str(SCRIPTS / "verify_delta.py"), "--root", str(td), "--files", str(other_bad), "--state-file", str(st2), "--max-blocks", "2"],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r_a.returncode == 1 and r_b.returncode == 1 and "阻断 1/2" in r_b.stdout, (r_a.stdout, r_b.stdout)
+
+    # Git 临时仓未 git add 的新建坏 .py 文件可被自动检出
+    grepo = _mk_temp("ah2_git_")
+    subprocess.run(["git", "-C", str(grepo), "init", "-q"], check=True)
+    (grepo / "untracked_bad.py").write_text("def broken(\n", encoding="utf-8")
+    r_g = subprocess.run(
+        [sys.executable, str(SCRIPTS / "verify_delta.py"), "--root", str(grepo)],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r_g.returncode == 1 and "untracked_bad.py" in r_g.stdout, (r_g.returncode, r_g.stdout)
+    print("[PASS] verify_delta 增量语法校验/分桶熔断/未跟踪文件检出/锁存解锁 通过")
+
+
+def test_command_guard():
+    d1, _ = command_guard.check_command("rm -rf /", win_shell_rules=True)
+    assert d1 == "deny", d1
+    d2, _ = command_guard.check_command("git push --force origin main", win_shell_rules=True)
+    assert d2 == "deny", d2
+    d3, _ = command_guard.check_command("git commit -m x", win_shell_rules=True)
+    assert d3 == "force_ask", d3
+    d4, _ = command_guard.check_command("rm -rf node_modules", win_shell_rules=True)
+    assert d4 == "allow", d4
+    d5, _ = command_guard.check_command("Remove-Item -Recurse -Force node_modules", win_shell_rules=True)
+    assert d5 == "allow", d5
+    p_mcp = {"toolCall": {"name": "mcp_agy-fast_fast_run_checks", "args": {"commands": [{"command": "python a.py"}]}}}
+    out = command_guard.evaluate_payload(p_mcp, win_shell_rules=True)
+    assert out["decision"] == "deny", out
+    p_mcp2 = {"toolCall": {"name": "mcp_agy-fast_fast_run_checks", "args": {"commands": [{"command": "git push origin main"}]}}}
+    out2 = command_guard.evaluate_payload(p_mcp2, win_shell_rules=True)
+    assert out2["decision"] == "force_ask", out2
+    # 反斜杠保留、系统目录全子树与一级用户主目录根硬拒、单文件 -f/-Force 不误拦
+    _bs = chr(92)
+    assert command_guard.check_command("rm -rf C:" + _bs + "Windows" + _bs + "System32", win_shell_rules=True)[0] == "deny"
+    assert command_guard.check_command('rm -rf "C:' + _bs + 'Program Files' + _bs + 'Git"', win_shell_rules=True)[0] == "deny"
+    assert command_guard.check_command("rm -rf C:" + _bs + "Users" + _bs + "alice", win_shell_rules=True)[0] == "deny"
+    assert command_guard.check_command("rm -rf C:" + _bs + "Users" + _bs + "alice" + _bs + ".ssh", win_shell_rules=True)[0] == "deny"
+    assert command_guard.check_command("rm -rf /etc/ssh", win_shell_rules=True)[0] == "deny"
+    assert command_guard.check_command("rm -rf /" + "home" + "/alice", win_shell_rules=True)[0] == "deny"
+    assert command_guard.check_command("rm -rf /" + "Users" + "/alice", win_shell_rules=True)[0] == "deny"
+    assert command_guard.check_command("rm -f single.txt", win_shell_rules=True)[0] == "allow"
+    assert command_guard.check_command("Remove-Item -Force single.txt", win_shell_rules=True)[0] == "allow"
+    assert command_guard.check_command("rm --recursive some_dir", win_shell_rules=True)[0] == "force_ask"
+    assert command_guard.check_command("C:" + _bs + "Python" + _bs + "python.exe -V", win_shell_rules=True)[0] == "allow"
+    assert command_guard.check_command("rm -rf C:" + _bs + "Users" + _bs + "alice" + _bs + "proj" + _bs + "node_modules", win_shell_rules=True)[0] == "allow"
+    print("[PASS] command_guard 三级硬门禁/反斜杠保留/系统全子树/单文件放行/MCP 载荷拦截 通过")
 
 
 def test_livefacts_placeholders():
@@ -218,6 +323,7 @@ def main():
     test_audit_refs()
     test_sync_canary_backup_and_foreign()
     test_verify_delta_breaker()
+    test_command_guard()
     test_livefacts_placeholders()
     # 立即清理并确认零增量
     _cleanup()

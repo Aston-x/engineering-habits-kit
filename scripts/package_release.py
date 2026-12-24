@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """package_release.py —— 单一源校验、全量版本一致性检查、脱敏门禁与可复现打包。
 
-设计原则（v2.0.1）：
+设计原则（v2.0.2）：
   - 彻底单一源：不再往仓库内 antigravity-plugin/engineering-habits-kit/ 写入重复副本；
     打包 engineering-habits-kit-plugin.zip 时直接从骨架目录与仓库根目录唯一源流式组装。
   - 可复现打包：统一固定 zip 条目时间戳与规范路径顺序。
@@ -38,7 +38,7 @@ DISTILL_SCRIPT = os.path.join(SKILLS_DIR, "cross-agent-rules-sync", "scripts", "
 
 ALLOWED_PLUGIN_FIELDS = {
     "name", "displayName", "version", "description", "logo",
-    "suggestedPrompts", "author", "homepage", "repository", "disabled",
+    "suggestedPrompts", "author", "homepage", "repository",
 }
 SKIP_NAMES = {"__pycache__", ".git", ".DS_Store"}
 FIXED_ZIP_DATE = (2026, 1, 1, 0, 0, 0)
@@ -399,7 +399,7 @@ def main():
         print("   [失败] 文本或脚本完整性检查未通过。")
         return 1
 
-    distill_cmd = [sys.executable, DISTILL_SCRIPT, ROOT, "--no-zip"]
+    distill_cmd = [sys.executable, DISTILL_SCRIPT, ROOT, "--no-zip", "--skip-gitignored"]
     if args.words:
         distill_cmd.extend(["--words", args.words])
     if not run_check_script(distill_cmd, "distill_check.py"):

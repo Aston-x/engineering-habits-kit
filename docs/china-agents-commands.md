@@ -35,10 +35,11 @@ bash install.sh --dry-run
 bash install.sh --mirror gh-proxy
 ```
 
-显式指定目标 Agent 示例：
+显式指定目标 Agent 示例（Windows 默认当前用户态安装，如需管理员提权请显式传 `-Elevate` / `--elevate`）：
 
 ```bat
-install.bat -NoElevate -Agents doubao
+install.bat -Agents doubao
+install.bat -Elevate -Agents doubao
 install.bat -Mirror gh-proxy -Plugins agy-fast,usage-monitor
 ```
 

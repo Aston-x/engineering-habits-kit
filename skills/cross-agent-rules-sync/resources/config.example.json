@@ -11,8 +11,10 @@
   },
   "summary_sources": {},
   "marker_targets": [],
+  "adopt_markers": [
+    "BEGIN: engineering-habits-core"
+  ],
   "foreign_markers": [
-    "BEGIN: engineering-habits-core",
     "managed-by-sync"
   ],
   "envtools_exclude_prefixes": ["00-", "topic."],

@@ -21,7 +21,7 @@ RESOURCES_SRC = os.path.join(SKILL_DIR, "resources")
 
 TOOL_SCRIPTS = (
     "sync.py", "audit_refs.py", "distill_check.py",
-    "health_check.py", "verify_delta.py", "livefacts.py", "selftest.py",
+    "health_check.py", "verify_delta.py", "livefacts.py", "command_guard.py", "selftest.py",
 )
 
 
@@ -39,18 +39,24 @@ def main():
     parser = argparse.ArgumentParser(description="初始化跨 AI 工具规则单一源仓库")
     parser.add_argument("--dest", required=True, help="目标规则根目录路径")
     parser.add_argument("--force", action="store_true", help="是否覆盖目标目录内已有文件")
+    parser.add_argument("--upgrade-scripts", action="store_true", help="仅覆盖升级 scripts/ 下的 8 个核心脚本，保护已有配置与规则正文")
     args = parser.parse_args()
 
     dest = os.path.abspath(args.dest)
-    print(f"正在初始化规则根目录：{dest}")
+    print(f"正在{'升级脚本至' if args.upgrade_scripts else '初始化'}规则根目录：{dest}")
     os.makedirs(dest, exist_ok=True)
 
     copied = 0
     for name in TOOL_SCRIPTS:
         src = os.path.join(SCRIPTS_SRC, name)
         if os.path.exists(src):
-            if copy_if_needed(src, os.path.join(dest, "scripts", name), force=args.force):
+            if copy_if_needed(src, os.path.join(dest, "scripts", name), force=(args.force or args.upgrade_scripts)):
                 copied += 1
+
+    if args.upgrade_scripts:
+        print(f"\n升级完成：共更新 {copied} 个核心脚本（已跳过 config/rules/preferences/SYMPTOM-INDEX 保护用户定制）。")
+        print(f"建议执行：python \"{os.path.join(dest, 'scripts', 'selftest.py')}\" && python \"{os.path.join(dest, 'scripts', 'health_check.py')}\" --strict")
+        return 0
 
     for root, _, fnames in os.walk(RESOURCES_SRC):
         rel_dir = os.path.relpath(root, RESOURCES_SRC)

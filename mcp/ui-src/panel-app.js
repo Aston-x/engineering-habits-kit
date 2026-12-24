@@ -180,7 +180,7 @@ function renderOptional() {
       if (state.mcpMode && state.canCallServer) {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.textContent = installed ? '重新拉取更新' : '立即安装';
+        btn.textContent = installed ? '校验锁定版本' : '立即安装';
         btn.disabled = state.busy;
         btn.addEventListener('click', () => installGitPlugins([p.id]));
         actions.appendChild(btn);
@@ -247,13 +247,18 @@ function buildPluginShellCmd(plugins) {
   if (!plugins.length) {
     return '# 请先在「插件选装」勾选至少一个开源插件';
   }
+  const hasMirror = !!getMirrorPrefix();
   if (shell === 'ps') {
     const lines = ['$pluginsDir = "$env:USERPROFILE\\.gemini\\config\\plugins"', 'New-Item -ItemType Directory -Force -Path $pluginsDir | Out-Null'];
     plugins.forEach((p) => {
       const url = buildCloneUrl(p.repoUrl);
       const dir = `$pluginsDir\\${p.pluginDirName}`;
       const refArg = p.ref ? ` --branch "${p.ref}" --depth 1` : ' --filter=blob:none --single-branch';
-      lines.push(`if (Test-Path "${dir}\\.git") { git -C "${dir}" rev-parse HEAD } else { git -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone${refArg} "${url}" "${dir}" }`);
+      const shaCheck = p.commit
+        ? `; $sha = (git -C "${dir}" rev-parse HEAD).Trim().ToLower(); if ($sha -ne "${p.commit.toLowerCase()}") { Remove-Item -Recurse -Force "${dir}"; throw "SHA mismatch: $sha" }`
+        : '';
+      const restoreOrigin = hasMirror ? `; git -C "${dir}" remote set-url origin "${p.repoUrl}"` : '';
+      lines.push(`if (Test-Path "${dir}\\.git") { git -C "${dir}" rev-parse HEAD } else { git -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone${refArg} "${url}" "${dir}"${shaCheck}${restoreOrigin} }`);
     });
     return lines.join('\n');
   }
@@ -262,7 +267,10 @@ function buildPluginShellCmd(plugins) {
     plugins.forEach((p) => {
       const url = buildCloneUrl(p.repoUrl);
       const refArg = p.ref ? ` --branch "${p.ref}" --depth 1` : ' --filter=blob:none --single-branch';
-      lines.push(`if exist "%PDIR%\\${p.pluginDirName}\\.git" (git -C "%PDIR%\\${p.pluginDirName}" rev-parse HEAD) else (git -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone${refArg} "${url}" "%PDIR%\\${p.pluginDirName}")`);
+      const shaCheck = p.commit
+        ? ` && for /f %h in ('git -C "%PDIR%\\${p.pluginDirName}" rev-parse HEAD') do if /i "%h"=="${p.commit}" (${hasMirror ? `git -C "%PDIR%\\${p.pluginDirName}" remote set-url origin "${p.repoUrl}"` : 'echo OK'}) else (rmdir /s /q "%PDIR%\\${p.pluginDirName}" && echo SHA mismatch)`
+        : (hasMirror ? ` && git -C "%PDIR%\\${p.pluginDirName}" remote set-url origin "${p.repoUrl}"` : '');
+      lines.push(`if exist "%PDIR%\\${p.pluginDirName}\\.git" (git -C "%PDIR%\\${p.pluginDirName}" rev-parse HEAD) else (git -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone${refArg} "${url}" "%PDIR%\\${p.pluginDirName}"${shaCheck})`);
     });
     return lines.join('\n');
   }
@@ -270,7 +278,10 @@ function buildPluginShellCmd(plugins) {
   plugins.forEach((p) => {
     const url = buildCloneUrl(p.repoUrl);
     const refArg = p.ref ? ` --branch "${p.ref}" --depth 1` : ' --filter=blob:none --single-branch';
-    lines.push(`if [ -d "$PDIR/${p.pluginDirName}/.git" ]; then git -C "$PDIR/${p.pluginDirName}" rev-parse HEAD; else git clone${refArg} "${url}" "$PDIR/${p.pluginDirName}"; fi`);
+    const shaBody = p.commit
+      ? `sha="$(git -C "$PDIR/${p.pluginDirName}" rev-parse HEAD | tr '[:upper:]' '[:lower:]')"; if [ "$sha" = "${p.commit.toLowerCase()}" ]; then ${hasMirror ? `git -C "$PDIR/${p.pluginDirName}" remote set-url origin "${p.repoUrl}"; ` : ''}echo "OK: ${p.pluginDirName}"; else rm -rf "$PDIR/${p.pluginDirName}"; echo "SHA mismatch"; fi`
+      : (hasMirror ? `git -C "$PDIR/${p.pluginDirName}" remote set-url origin "${p.repoUrl}"; echo "OK: ${p.pluginDirName}"` : `echo "OK: ${p.pluginDirName}"`);
+    lines.push(`if [ -d "$PDIR/${p.pluginDirName}/.git" ]; then git -C "$PDIR/${p.pluginDirName}" rev-parse HEAD; elif git clone${refArg} "${url}" "$PDIR/${p.pluginDirName}"; then ${shaBody}; fi`);
   });
   return lines.join('\n');
 }
@@ -464,7 +475,7 @@ async function init() {
 
   if (isEmbedded) {
     try {
-      app = new App({ name: 'engineering-habits-plugins', version: '2.0.1' }, {});
+      app = new App({ name: 'engineering-habits-plugins', version: '2.0.2' }, {});
       app.ontoolresult = (result) => {
         if (result?.structuredContent) applyServerPayload(result.structuredContent);
       };

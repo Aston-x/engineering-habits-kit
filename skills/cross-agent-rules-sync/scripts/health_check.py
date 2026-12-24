@@ -31,6 +31,7 @@ DEFAULT_ROOT = (
 sys.path.insert(0, str(HERE))
 import audit_refs  # noqa: E402
 import distill_check  # noqa: E402
+import sync as sync_mod  # noqa: E402
 
 
 def _norm_ws(text: str) -> str:
@@ -73,10 +74,19 @@ def check_encoding_and_budgets(root: Path, cfg: dict):
     mod_max = int(budgets.get("module_max_lines", 80))
 
     targets = sorted((root / "rules").glob("*.md")) if (root / "rules").is_dir() else []
-    for name in ("core_rules_snippet.md", "SYMPTOM-INDEX.md", "README.md", "preferences.example.md", "HANDOFF.template.md"):
+    for name in (
+        "core_rules_snippet.md", "SYMPTOM-INDEX.md", "README.md",
+        "preferences.md", "preferences.example.md", "HANDOFF.template.md",
+    ):
         p = root / name
         if p.is_file():
             targets.append(p)
+    for sub in ("evals", "summaries"):
+        sdir = root / sub
+        if sdir.is_dir():
+            targets.extend(sorted(sdir.glob("*.md")))
+    if (root / "archive").is_dir():
+        targets.extend(sorted((root / "archive").rglob("*.md")))
 
     for fp in targets:
         raw = fp.read_bytes()
@@ -107,6 +117,13 @@ def check_encoding_and_budgets(root: Path, cfg: dict):
                 warnings.append(f"[预算] 00-INDEX 路由表 {len(route_rows)} 行 > {route_max} 行")
         elif fp.parent.name == "rules" and line_count > mod_max:
             warnings.append(f"[预算] {rel} 为 {line_count} 行 > {mod_max} 行")
+
+    if cfg.get("include_preferences") and (root / "core_rules_snippet.md").is_file() and (root / "preferences.md").is_file():
+        s_lines = len((root / "core_rules_snippet.md").read_text(encoding="utf-8").strip().splitlines())
+        p_lines = len((root / "preferences.md").read_text(encoding="utf-8").strip().splitlines())
+        merged_lines = s_lines + (p_lines + 1 if p_lines else 0)
+        if merged_lines > snip_max:
+            warnings.append(f"[预算] 常驻底线+偏好合并后为 {merged_lines} 行 > {snip_max} 行")
     return errors, warnings, len(targets)
 
 
@@ -170,13 +187,52 @@ def check_entrypoints(root: Path, cfg: dict):
             continue
         if snip_norm not in ep_norm:
             errors.append(f"[红线漂移] {ep} 未匹配最新红线（{snip_sha}）")
+
+    # 联动校验指针路由、摘要正文与派生生成物是否漂移（免重型采集）
+    if cfg and not str(cfg.get("rules_root", "")).startswith("<") and (root / "config.json").is_file():
+        s_cfg = sync_mod.load_config(str(root))
+        if not s_cfg.get("_fallback"):
+            full_snip = sync_mod._load_snippet(str(root), s_cfg)
+            docs = sync_mod._load_rules_docs(str(root))
+            exclude = s_cfg.get("envtools_exclude_prefixes", ["00-", "topic."])
+            for target, idx_ref in sync_mod._filter_targets(s_cfg, "pointer_targets").items():
+                tp = Path(target)
+                if not tp.is_file():
+                    continue
+                cur = sync_mod._read_utf8(str(tp))
+                if sync_mod._has_foreign_marker(cur, foreign):
+                    continue
+                want = sync_mod.build_pointer(str(root), idx_ref, full_snip)
+                if sync_mod.strip_volatile(cur) != sync_mod.strip_volatile(want):
+                    errors.append(f"[指针漂移] {tp} 入口路由或内容未同步")
+            cached_facts = None
+            for src, target in sync_mod._filter_targets(s_cfg, "summary_sources").items():
+                sp, tp = Path(src), Path(target)
+                if not sp.is_file() or not tp.is_file():
+                    continue
+                cur = sync_mod._read_utf8(str(tp))
+                if sync_mod._has_foreign_marker(cur, foreign):
+                    continue
+                raw_src = sync_mod._read_utf8(str(sp))
+                if "{{" in raw_src and "}}" in raw_src and cached_facts is None:
+                    cached_facts = sync_mod.livefacts.collect(root=str(root))
+                want = sync_mod.build_summary(str(root), str(sp), full_snip, facts=cached_facts, collect_live=False)
+                if sync_mod.strip_volatile(cur) != sync_mod.strip_volatile(want):
+                    errors.append(f"[摘要漂移] {tp} 正文与摘要源 {sp.name} 不一致")
+            for label, out_p, want in (
+                ("INDEX-DIGEST.md", root / "INDEX-DIGEST.md", sync_mod.build_digest(str(root), docs, full_snip)),
+                ("ENV-TOOLS.txt", root / "ENV-TOOLS.txt", sync_mod.build_envtools(str(root), docs, exclude)),
+            ):
+                if not out_p.is_file() or sync_mod.strip_volatile(sync_mod._read_utf8(str(out_p))) != sync_mod.strip_volatile(want):
+                    errors.append(f"[生成物漂移] {label} 未同步")
     return errors, snip_sha
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.0.1 健康体检器")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.0.2 健康体检器")
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="规则根目录")
     parser.add_argument("--distill", action="store_true", help="同时执行 fail-closed 脱敏门禁")
+    parser.add_argument("--words", default="", help="可选脱敏敏感词表路径")
     parser.add_argument("--strict", action="store_true", help="建议项也视为失败")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     args = parser.parse_args()
@@ -193,7 +249,7 @@ def main():
     e_distill = []
     distill_status = "SKIPPED"
     if args.distill:
-        distill_status, info = distill_check.scan_target(str(root))
+        distill_status, info = distill_check.scan_target(str(root), words_path=args.words)
         if distill_status != "CLEAN":
             e_distill.append(f"[脱敏门禁] {distill_status}: {info['reason']}")
 

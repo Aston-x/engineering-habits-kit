@@ -6,7 +6,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import readline from 'node:readline';
@@ -55,17 +55,28 @@ function getPluginsBaseDir() {
   return join(homedir(), '.gemini', 'config', 'plugins');
 }
 
+function isValidPluginInstalled(pluginDir) {
+  try {
+    if (!existsSync(pluginDir) || !statSync(pluginDir).isDirectory()) return false;
+    const manifestPath = join(pluginDir, 'plugin.json');
+    if (!existsSync(manifestPath) || !statSync(manifestPath).isFile()) return false;
+    const data = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    return !!(data && typeof data === 'object' && !Array.isArray(data) && typeof data.name === 'string' && data.name.trim());
+  } catch {
+    return false;
+  }
+}
+
 function detectInstalledPlugins(catalog) {
   const pluginsDir = getPluginsBaseDir();
   const result = {};
   const coreId = catalog.corePlugin?.id || 'engineering-habits-kit';
-  result[coreId] = existsSync(join(pluginsDir, coreId, 'plugin.json'));
+  result[coreId] = isValidPluginInstalled(join(pluginsDir, coreId));
 
   for (const p of catalog.optionalPlugins || []) {
-    if (p.pluginDirName) {
-      result[p.id] = existsSync(join(pluginsDir, p.pluginDirName));
-    } else if (p.id === 'antigravity-chinese') {
-      result[p.id] = existsSync(join(pluginsDir, 'chinese-toolkit'));
+    const dirName = p.pluginDirName || (p.id === 'antigravity-chinese' ? 'chinese-toolkit' : '');
+    if (dirName && isSafeSingleDirName(dirName)) {
+      result[p.id] = isValidPluginInstalled(join(pluginsDir, dirName));
     } else {
       result[p.id] = false;
     }
@@ -113,6 +124,22 @@ function getAgentsMap() {
   return [];
 }
 
+function hasAnyFileInDir(dirPath, maxDepth = 3) {
+  if (maxDepth < 0) return false;
+  try {
+    if (!existsSync(dirPath) || !statSync(dirPath).isDirectory()) return false;
+    for (const name of readdirSync(dirPath)) {
+      const child = join(dirPath, name);
+      const st = statSync(child);
+      if (st.isFile()) return true;
+      if (st.isDirectory() && hasAnyFileInDir(child, maxDepth - 1)) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function detectAgents() {
   const home = homedir();
   const defs = getAgentsMap();
@@ -126,24 +153,21 @@ function detectAgents() {
     }
     let hit = (d.probePaths || []).some((rp) => {
       const fp = join(base, rp);
-      if (!existsSync(fp)) return false;
       try {
-        if (readdirSync(fp)) return true;
+        if (!existsSync(fp)) return false;
+        const st = statSync(fp);
+        if (st.isDirectory()) return hasAnyFileInDir(fp);
+        return st.isFile();
       } catch {
-        return true; // 非目录文件存在即命中
+        return false;
       }
-      return false;
     });
     if (!hit && (d.probeCmds || []).some((c) => isCommandInPath(c))) {
       hit = true;
     }
     if (!hit && d.probeNonEmptyDir) {
       const nd = join(base, d.probeNonEmptyDir);
-      try {
-        if (existsSync(nd) && readdirSync(nd).length > 0) hit = true;
-      } catch {
-        // 忽略读取异常
-      }
+      if (hasAnyFileInDir(nd)) hit = true;
     }
     if (hit) detected.push(d.name || d.id);
   }
@@ -232,17 +256,42 @@ async function installGitPlugins(pluginIds, mirrorId = 'direct') {
           if (curSha === pinnedCommit) {
             results.push({ id: pid, ok: true, message: `已安装且匹配锁定版本 (${pinnedRef || pinnedCommit.slice(0, 8)})` });
           } else {
-            results.push({ id: pid, ok: true, message: `已存在仓库（当前 ${curSha.slice(0, 8)}，目录清单锁定 ${pinnedCommit.slice(0, 8)}，保持本地改动不动）` });
+            const { stdout: dirtyOut } = await execFileAsync('git', ['-C', targetDir, 'status', '--porcelain'], { timeout: 15000, windowsHide: true });
+            if (dirtyOut.trim()) {
+              results.push({ id: pid, ok: true, message: `已存在仓库且有未提交改动（当前 ${curSha.slice(0, 8)}，清单锁定 ${pinnedCommit.slice(0, 8)}，保持本地不动）` });
+            } else if (pinnedRef) {
+              const prevHead = curSha;
+              if (prefix) {
+                await execFileAsync('git', ['-C', targetDir, 'remote', 'set-url', 'origin', cloneUrl], { timeout: 10000, windowsHide: true });
+              }
+              try {
+                await execFileAsync('git', [...gitSslArgs(), '-C', targetDir, 'fetch', '--depth', '1', 'origin', pinnedRef], { timeout: 90000, windowsHide: true });
+                const { stdout: fetchShaOut } = await execFileAsync('git', ['-C', targetDir, 'rev-parse', 'FETCH_HEAD'], { timeout: 15000, windowsHide: true });
+                const fetchSha = fetchShaOut.trim().toLowerCase();
+                if (fetchSha !== pinnedCommit) {
+                  results.push({ id: pid, ok: false, message: `远端版本 SHA 校验不一致（期望 ${pinnedCommit.slice(0, 8)}，实得 ${fetchSha.slice(0, 8)}），未切换` });
+                } else {
+                  await execFileAsync('git', ['-C', targetDir, 'checkout', '--detach', 'FETCH_HEAD'], { timeout: 30000, windowsHide: true });
+                  results.push({ id: pid, ok: true, message: `已从 ${prevHead.slice(0, 8)} 平滑升级至锁定版本 ${pinnedRef}` });
+                }
+              } finally {
+                if (prefix) {
+                  try { await execFileAsync('git', ['-C', targetDir, 'remote', 'set-url', 'origin', spec.repoUrl], { timeout: 10000, windowsHide: true }); } catch {}
+                }
+              }
+            } else {
+              results.push({ id: pid, ok: true, message: `已存在仓库（当前 ${curSha.slice(0, 8)}，目录清单锁定 ${pinnedCommit.slice(0, 8)}，保持本地不动）` });
+            }
           }
         } else {
           await execFileAsync('git', ['-C', targetDir, 'pull', '--ff-only'], { timeout: 90000, windowsHide: true });
           results.push({ id: pid, ok: true, message: '已拉取更新' });
         }
       } else if (existsSync(targetDir)) {
-        if (existsSync(join(targetDir, 'plugin.json'))) {
-          results.push({ id: pid, ok: true, message: '目标目录已存在且含 plugin.json（保持不动）' });
+        if (isValidPluginInstalled(targetDir)) {
+          results.push({ id: pid, ok: true, message: '目标目录已存在且含合法 plugin.json（保持不动）' });
         } else {
-          results.push({ id: pid, ok: false, message: '目标目录已存在但既非 Git 仓库也不含 plugin.json' });
+          results.push({ id: pid, ok: false, message: '目标目录已存在但既非 Git 仓库也不含合法 plugin.json' });
         }
       } else {
         const cloneArgs = pinnedRef
@@ -254,9 +303,9 @@ async function installGitPlugins(pluginIds, mirrorId = 'direct') {
           try { rmSync(targetDir, { recursive: true, force: true }); } catch {}
           throw cloneErr;
         }
-        if (!existsSync(join(targetDir, 'plugin.json'))) {
+        if (!isValidPluginInstalled(targetDir)) {
           try { rmSync(targetDir, { recursive: true, force: true }); } catch {}
-          results.push({ id: pid, ok: false, message: '拉取完成但缺少 plugin.json（已清理半成品目录）' });
+          results.push({ id: pid, ok: false, message: '拉取完成但缺少合法 plugin.json（已清理半成品目录）' });
         } else if (pinnedCommit) {
           const { stdout } = await execFileAsync('git', ['-C', targetDir, 'rev-parse', 'HEAD'], { timeout: 15000, windowsHide: true });
           const curSha = stdout.trim().toLowerCase();
@@ -375,7 +424,7 @@ async function handleRequest(msg) {
           },
           serverInfo: {
             name: 'engineering-habits-panel',
-            version: String(getCatalog().version || '2.0.1'),
+            version: String(getCatalog().version || '2.0.2'),
           },
         },
       };

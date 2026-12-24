@@ -48,10 +48,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-case "$MIRROR" in
-  direct|gh-proxy|ghproxy-net) ;;
-  *) echo "[错误] 不支持的 --mirror 取值: $MIRROR（可选: direct|gh-proxy|ghproxy-net）" >&2; exit 2 ;;
-esac
+# 镜像取值将在加载 Python 与 plugins-catalog.json 后动态校验（禁止硬编码前缀）
 
 TARGET_HOME="${HOME_OVERRIDE:-$HOME}"
 TS="$(date +%Y%m%d-%H%M%S)_$$"
@@ -62,6 +59,71 @@ CATALOG_FILE="$REPO_ROOT/plugins-catalog.json"
 PLUGIN_SRC="$REPO_ROOT/antigravity-plugin/engineering-habits-kit"
 SKILLS_SRC="$REPO_ROOT/skills"
 MANAGED_MARKER_RE='CORE-RULES-SYNC-BEGIN|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护'
+CORE_COMMITTED=0
+TX_LOG_FILE=""
+
+tx_record() {
+  [ -n "$TX_LOG_FILE" ] || return 0
+  local kind="$1"
+  local dst="$2"
+  local bak="${3:-}"
+  printf '%s\t%s\t%s\n' "$kind" "$dst" "$bak" >> "$TX_LOG_FILE"
+}
+
+tx_rollback() {
+  [ -n "$TX_LOG_FILE" ] && [ -f "$TX_LOG_FILE" ] && [ -s "$TX_LOG_FILE" ] || return 0
+  echo "[事务回滚] 核心安装未完成，正在逆序回滚改动..." >&2
+  local lines=()
+  while IFS= read -r ln; do
+    [ -n "$ln" ] && lines+=("$ln")
+  done < "$TX_LOG_FILE"
+  local i=$(( ${#lines[@]} - 1 ))
+  while [ "$i" -ge 0 ]; do
+    IFS=$'\t' read -r kind dst bak <<< "${lines[$i]}"
+    case "$kind" in
+      restore_dir)
+        safe_remove_target "$dst"
+        if [ -n "$bak" ] && [ -d "$bak" ]; then
+          mkdir -p "$(dirname "$dst")"
+          mv "$bak" "$dst" || echo "[回滚警告] 还原目录失败: $dst" >&2
+        fi
+        ;;
+      restore_file)
+        if [ -n "$bak" ] && [ -f "$bak" ]; then
+          mkdir -p "$(dirname "$dst")"
+          cp -p "$bak" "$dst" || echo "[回滚警告] 还原文件失败: $dst" >&2
+        fi
+        ;;
+      remove_new)
+        safe_remove_target "$dst" || echo "[回滚警告] 清理新建项失败: $dst" >&2
+        ;;
+      remove_empty_dir)
+        [ -d "$dst" ] && rmdir "$dst" 2>/dev/null || true
+        ;;
+    esac
+    i=$((i - 1))
+  done
+  : > "$TX_LOG_FILE"
+}
+
+cleanup_tx() {
+  local rc=$?
+  if [ "$rc" -ne 0 ] && [ "$CORE_COMMITTED" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
+    tx_rollback
+  fi
+  [ -n "$TX_LOG_FILE" ] && rm -f "$TX_LOG_FILE"
+}
+trap cleanup_tx EXIT
+
+is_valid_plugin_dir() {
+  local d="$1"
+  [ -d "$d" ] && [ -f "$d/plugin.json" ] || return 1
+  if [ -n "$PY_BIN" ]; then
+    "$PY_BIN" -c 'import json,sys; o=json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(0 if isinstance(o, dict) and isinstance(o.get("name"), str) and o["name"].strip() else 1)' "$d/plugin.json" 2>/dev/null
+    return $?
+  fi
+  grep -Eq '"name"[[:space:]]*:[[:space:]]*"[^"]+"' "$d/plugin.json" 2>/dev/null
+}
 
 GIT_SSL_ARGS=()
 case "$(uname -s 2>/dev/null || echo unknown)" in
@@ -83,9 +145,31 @@ done
 PY_LABEL="${PY_BIN:+$(basename "$PY_BIN")}"
 PY_LABEL="${PY_LABEL:-python3}"
 
-APP_VER="2.0.1"
+APP_VER="2.0.2"
 if [ -n "$PY_BIN" ]; then
-  APP_VER="$("$PY_BIN" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("version", "2.0.1"))' "$CATALOG_FILE" 2>/dev/null || echo "2.0.1")"
+  APP_VER="$("$PY_BIN" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("version", "2.0.2"))' "$CATALOG_FILE" 2>/dev/null || echo "2.0.2")"
+fi
+
+MIRROR_PREFIX=""
+if [ -n "$PY_BIN" ]; then
+  MIRROR_OUT="$("$PY_BIN" - "$CATALOG_FILE" "$MIRROR" <<'PYEOF'
+import json, sys
+cat = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+want = sys.argv[2]
+mirrors = cat.get("mirrors") or []
+for m in mirrors:
+    if m.get("id") == want:
+        print(m.get("prefix") or "")
+        sys.exit(0)
+opts = "|".join(str(m.get("id")) for m in mirrors if m.get("id"))
+print(f"[错误] 不支持的 --mirror 取值: {want}（可选: {opts}）", file=sys.stderr)
+sys.exit(2)
+PYEOF
+  )" || exit 2
+  MIRROR_PREFIX="${MIRROR_OUT%$'\r'}"
+elif [ "$MIRROR" != "direct" ]; then
+  echo "[错误] 未检测到 Python，无法从 plugins-catalog.json 解析镜像路线: $MIRROR" >&2
+  exit 2
 fi
 echo "=== 工程纪律与排障技能套件安装报告 (v${APP_VER}) ==="
 echo "模式: $([ "$DRY_RUN" -eq 1 ] && echo 'DryRun 只读预览' || echo '执行安装') | 目标主目录: $TARGET_HOME"
@@ -94,6 +178,7 @@ echo "模式: $([ "$DRY_RUN" -eq 1 ] && echo 'DryRun 只读预览' || echo '执�
 SELECTED_ROWS=()
 if [ -n "$PY_BIN" ]; then
   while IFS= read -r line; do
+    line="${line%$'\r'}"
     [ -n "$line" ] && SELECTED_ROWS+=("$line")
   done < <("$PY_BIN" - "$AGENTS_MAP_FILE" "$TARGET_HOME" "$AGENTS" "$HOME_OVERRIDE" <<'PYEOF'
 import json, os, shutil, sys
@@ -181,6 +266,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
+TX_LOG_FILE="$(mktemp "${TMPDIR:-/tmp}/ehk_tx.XXXXXX" 2>/dev/null || echo "${TARGET_HOME}/.ehk_tx.$$")"
+: > "$TX_LOG_FILE"
+
 safe_remove_target() {
   local target="$1"
   if [ -z "$target" ] || [ "$target" = "/" ] || [ "$target" = "$TARGET_HOME" ]; then
@@ -242,6 +330,9 @@ backup_dir_before_replace() {
 copy_dir_clean() {
   local src="$1"
   local dst="$2"
+  local record_tx="${3:-0}"
+  local existed_as_dir=0
+  [ -d "$dst" ] && [ ! -L "$dst" ] && existed_as_dir=1
   backup_dir_before_replace "$dst"
   mkdir -p "$(dirname "$dst")"
   if ! cp -R "${src%/}" "$dst"; then
@@ -255,16 +346,26 @@ copy_dir_clean() {
     fi
     return 1
   fi
+  if [ "$record_tx" -eq 1 ]; then
+    if [ "$existed_as_dir" -eq 1 ] && [ -n "${LAST_BAK_DST:-}" ]; then
+      tx_record "restore_dir" "$dst" "$LAST_BAK_DST"
+    else
+      tx_record "remove_new" "$dst" ""
+    fi
+  fi
   find "$dst" \( -name "__pycache__" -o -name "*.pyc" -o -name ".DS_Store" \) -exec rm -rf {} + 2>/dev/null || true
 }
 
 backup_file() {
   local src="$1"
+  LAST_BAK_FILE=""
   if [ -f "$src" ]; then
     mkdir -p "$BACKUP_ROOT"
     local flat
     flat="$(echo "$src" | sed 's#[/:\\]#_#g; s/^_*//')"
-    cp -p "$src" "$BACKUP_ROOT/$flat"
+    local dst="$BACKUP_ROOT/$flat"
+    cp -p "$src" "$dst"
+    LAST_BAK_FILE="$dst"
   fi
 }
 
@@ -276,13 +377,18 @@ upsert_marker_block() {
     return 0
   fi
   mkdir -p "$(dirname "$target")"
-  [ -f "$target" ] && backup_file "$target"
+  local existed=0
+  if [ -f "$target" ]; then
+    existed=1
+    backup_file "$target"
+  fi
 
   local begin_tag="<!-- BEGIN: engineering-habits-core -->"
   local end_tag="<!-- END: engineering-habits-core -->"
 
   if [ -n "$PY_BIN" ]; then
-    PYTHONUTF8=1 "$PY_BIN" - "$target" "$core_file" "$begin_tag" "$end_tag" <<'PYEOF'
+    local py_out
+    py_out="$(PYTHONUTF8=1 "$PY_BIN" - "$target" "$core_file" "$begin_tag" "$end_tag" <<'PYEOF'
 import os, re, sys
 target, core_path, btag, etag = sys.argv[1:5]
 core = open(core_path, "r", encoding="utf-8").read().replace("\r\n", "\n").strip()
@@ -309,6 +415,14 @@ with open(tmp, "w", encoding="utf-8", newline="\n") as f:
 os.replace(tmp, target)
 print(status)
 PYEOF
+    )" || return 1
+    py_out="${py_out%$'\r'}"
+    if [ "$existed" -eq 1 ]; then
+      tx_record "restore_file" "$target" "$LAST_BAK_FILE"
+    else
+      tx_record "remove_new" "$target" ""
+    fi
+    echo "$py_out"
   else
     if [ -f "$target" ] && grep -q "$begin_tag" "$target" 2>/dev/null; then
       if ! grep -q "$end_tag" "$target" 2>/dev/null; then
@@ -331,6 +445,11 @@ PYEOF
       cat "$core_file"
       printf "\n%s\n" "$end_tag"
     } >> "$target"
+    if [ "$existed" -eq 1 ]; then
+      tx_record "restore_file" "$target" "$LAST_BAK_FILE"
+    else
+      tx_record "remove_new" "$target" ""
+    fi
     echo "UPDATED"
   fi
 }
@@ -342,10 +461,19 @@ write_standalone_rule() {
     return 0
   fi
   mkdir -p "$(dirname "$target")"
-  [ -f "$target" ] && backup_file "$target"
+  local existed=0
+  if [ -f "$target" ]; then
+    existed=1
+    backup_file "$target"
+  fi
   local tmp="${target}.tmp.$$"
   cp "$CORE_RULE_FILE" "$tmp"
   mv "$tmp" "$target"
+  if [ "$existed" -eq 1 ]; then
+    tx_record "restore_file" "$target" "$LAST_BAK_FILE"
+  else
+    tx_record "remove_new" "$target" ""
+  fi
   echo "WRITTEN"
 }
 
@@ -361,11 +489,14 @@ for row in "${SELECTED_ROWS[@]}"; do
 done
 
 for sd in "${SKILL_TARGETS[@]}"; do
-  mkdir -p "$sd"
+  if [ ! -d "$sd" ]; then
+    mkdir -p "$sd"
+    tx_record "remove_empty_dir" "$sd" ""
+  fi
   cnt=0
   for sdir in "$SKILLS_SRC"/*/; do
     sname="$(basename "$sdir")"
-    copy_dir_clean "${sdir%/}" "$sd/$sname"
+    copy_dir_clean "${sdir%/}" "$sd/$sname" 1
     [ -f "$sd/$sname/SKILL.md" ] && cnt=$((cnt + 1))
   done
   echo "[已确认] 技能集 (${cnt} 个): $sd"
@@ -375,7 +506,7 @@ done
 if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
   PLUGIN_DST="$TARGET_HOME/.gemini/config/plugins/engineering-habits-kit"
   mkdir -p "$(dirname "$PLUGIN_DST")"
-  copy_dir_clean "$PLUGIN_SRC" "$PLUGIN_DST"
+  copy_dir_clean "$PLUGIN_SRC" "$PLUGIN_DST" 1
   mkdir -p "$PLUGIN_DST/mcp" "$PLUGIN_DST/assets"
   copy_dir_clean "$SKILLS_SRC" "$PLUGIN_DST/skills"
   cp "$REPO_ROOT/mcp/server.mjs" "$PLUGIN_DST/mcp/server.mjs"
@@ -406,7 +537,7 @@ if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
 }
 EOF
   fi
-  if [ -f "$PLUGIN_DST/plugin.json" ] && [ -f "$PLUGIN_DST/mcp/server.mjs" ] && [ -f "$PLUGIN_DST/assets/plugins-catalog.json" ] && [ -f "$PLUGIN_DST/assets/agents-map.json" ] && [ -f "$PLUGIN_DST/assets/plugins-panel.html" ] && [ -f "$PLUGIN_DST/skills/cross-agent-rules-sync/SKILL.md" ]; then
+  if is_valid_plugin_dir "$PLUGIN_DST" && [ -f "$PLUGIN_DST/mcp/server.mjs" ] && [ -f "$PLUGIN_DST/assets/plugins-catalog.json" ] && [ -f "$PLUGIN_DST/assets/agents-map.json" ] && [ -f "$PLUGIN_DST/assets/plugins-panel.html" ] && [ -f "$PLUGIN_DST/skills/cross-agent-rules-sync/SKILL.md" ]; then
     echo "[已确认] 本体必装插件: $PLUGIN_DST (Node=${NODE_BIN:-未检测到})"
   else
     echo "[已失败] 本体必装插件验证失败: $PLUGIN_DST"
@@ -419,6 +550,10 @@ fi
 # 3. 落地各 Agent 常驻规则
 for row in "${SELECTED_ROWS[@]}"; do
   IFS=$'\t' read -r aid aname akind arule askill areason <<< "$row"
+  if [ "$aid" = "antigravity" ] && [ "$HAS_ANTIGRAVITY" -eq 1 ] && [ ! -f "$arule" ]; then
+    echo "[已跳过] Antigravity 全局 GEMINI.md（已由本体插件 rules/AGENTS.md 注入常驻底线，避免双重占用上下文）: $arule"
+    continue
+  fi
   if [ "$akind" = "standalone" ]; then
     res="$(write_standalone_rule "$arule")"
   else
@@ -433,6 +568,13 @@ for row in "${SELECTED_ROWS[@]}"; do
     HAD_FAILURE=1
   fi
 done
+
+# 核心安装阶段全部成功则提交事务；否则立刻回滚退出
+if [ "$HAD_FAILURE" -ne 0 ]; then
+  tx_rollback
+  exit 1
+fi
+CORE_COMMITTED=1
 
 # 4. 可选插件拉取（从 plugins-catalog.json 单一源读取，且仅在命中 Antigravity 时写入 .gemini）
 resolve_plugin_spec() {
@@ -459,11 +601,6 @@ if [ -n "$PLUGINS" ]; then
   if [ "$HAS_ANTIGRAVITY" -ne 1 ]; then
     echo "[已跳过] 未命中 Antigravity，跳过向 .gemini/config/plugins/ 安装选装插件（可用 --agents antigravity 显式启用）"
   else
-    MIRROR_PREFIX=""
-    case "$MIRROR" in
-      gh-proxy) MIRROR_PREFIX="https://gh-proxy.com/" ;;
-      ghproxy-net) MIRROR_PREFIX="https://ghproxy.net/" ;;
-    esac
     PLUGINS_BASE="$TARGET_HOME/.gemini/config/plugins"
     mkdir -p "$PLUGINS_BASE"
     IFS=',' read -ra OPT_IDS <<< "$PLUGINS"
@@ -497,10 +634,10 @@ if [ -n "$PLUGINS" ]; then
           HAD_FAILURE=1
         fi
       elif [ -d "$dst_opt" ]; then
-        if [ -f "$dst_opt/plugin.json" ]; then
-          echo "[已跳过] 选装插件 $pid: 目标已存在且含 plugin.json（保持不动）: $dst_opt"
+        if is_valid_plugin_dir "$dst_opt"; then
+          echo "[已跳过] 选装插件 $pid: 目标已存在且含合法 plugin.json（保持不动）: $dst_opt"
         else
-          echo "[已失败] 选装插件 $pid: 目标目录已存在但既非 Git 仓库也不含 plugin.json: $dst_opt"
+          echo "[已失败] 选装插件 $pid: 目标目录已存在但既非 Git 仓库也不含合法 plugin.json: $dst_opt"
           HAD_FAILURE=1
         fi
       else
@@ -510,7 +647,7 @@ if [ -n "$PLUGINS" ]; then
         else
           git ${GIT_SSL_ARGS[@]+"${GIT_SSL_ARGS[@]}"} clone --filter=blob:none --single-branch "${MIRROR_PREFIX}${repo}" "$dst_opt" >/dev/null 2>&1 && clone_ok=1
         fi
-        if [ "$clone_ok" -eq 1 ] && [ -f "$dst_opt/plugin.json" ]; then
+        if [ "$clone_ok" -eq 1 ] && is_valid_plugin_dir "$dst_opt"; then
           if [ -n "$pinned_commit" ]; then
             cur_sha="$(git -C "$dst_opt" rev-parse HEAD 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
             if [ "$cur_sha" = "$pinned_commit" ]; then

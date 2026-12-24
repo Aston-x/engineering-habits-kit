@@ -1,7 +1,7 @@
 {
   "name": "engineering-habits-kit",
   "displayName": "工程纪律与排障技能套件",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "AI Agent 规则体系骨干（跨工具同步、核心红线注入、体检审计、症状索引模板）与基础工程纪律插件。",
   "author": {
     "name": "Aston-x"

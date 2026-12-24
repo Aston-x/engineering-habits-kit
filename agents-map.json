@@ -9,7 +9,7 @@
       "probeNonEmptyDir": "",
       "ruleKind": "marker",
       "rulePath": ".gemini/GEMINI.md",
-      "skillDir": ".gemini/config/skills"
+      "skillDir": ".agents/skills"
     },
     {
       "id": "claude-code",
@@ -66,7 +66,7 @@
     {
       "id": "qoder",
       "name": "Qoder CN",
-      "probePaths": [".qoder-cn/rules", ".qoder-cn/settings.json", ".qoder-cn/config.json"],
+      "probePaths": [".qoder-cn/rules/00-machine-rules.md", ".qoder-cn/rules", ".qoder-cn/settings.json", ".qoder-cn/config.json"],
       "probeCmds": ["qoder"],
       "probeNonEmptyDir": ".qoder-cn",
       "ruleKind": "standalone",
@@ -76,11 +76,11 @@
     {
       "id": "workbuddy",
       "name": "WorkBuddy",
-      "probePaths": [".workbuddy/settings.json", ".workbuddy/rules", ".workbuddy/skills"],
+      "probePaths": [".workbuddy/MEMORY.md", ".workbuddy/IDENTITY.md", ".workbuddy/settings.json"],
       "probeCmds": [],
       "probeNonEmptyDir": ".workbuddy",
-      "ruleKind": "standalone",
-      "rulePath": ".workbuddy/rules/00-engineering-habits.md",
+      "ruleKind": "marker",
+      "rulePath": ".workbuddy/MEMORY.md",
       "skillDir": ".workbuddy/skills"
     },
     {
@@ -122,6 +122,26 @@
       "ruleKind": "standalone",
       "rulePath": ".trae-cn/rules/00-engineering-habits.md",
       "skillDir": ".trae-cn/skills"
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "probePaths": [".cursor/rules", ".cursor/mcp.json"],
+      "probeCmds": ["cursor"],
+      "probeNonEmptyDir": "",
+      "ruleKind": "standalone",
+      "rulePath": ".cursor/rules/00-engineering-habits.mdc",
+      "skillDir": ".cursor/skills"
+    },
+    {
+      "id": "windsurf",
+      "name": "Windsurf",
+      "probePaths": [".codeium/windsurf/memories/global_rules.md", ".codeium/windsurf/mcp_config.json"],
+      "probeCmds": ["windsurf"],
+      "probeNonEmptyDir": "",
+      "ruleKind": "marker",
+      "rulePath": ".codeium/windsurf/memories/global_rules.md",
+      "skillDir": ".codeium/windsurf/skills"
     }
   ]
 }

@@ -16,7 +16,9 @@ if not exist "%PS1_PATH%" (
     exit /b 1
 )
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PS1_PATH%" %*
+set "PS_EXE=powershell.exe"
+where pwsh.exe >nul 2>&1 && set "PS_EXE=pwsh.exe"
+"%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%PS1_PATH%" %*
 set "RC=%ERRORLEVEL%"
 
 if defined OLD_CP chcp %OLD_CP% >nul 2>&1

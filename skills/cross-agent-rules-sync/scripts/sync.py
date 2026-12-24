@@ -129,7 +129,7 @@ def _has_foreign_marker(text, foreign_markers):
     return False
 
 
-def apply_marker_block(existing, snippet):
+def apply_marker_block(existing, snippet, adopt_markers=None):
     block = snippet.strip()
     if not block.startswith(MARKER_HEAD):
         block = f"{MARKER_HEAD}\n{block}\n{MARKER_TAIL}"
@@ -141,6 +141,15 @@ def apply_marker_block(existing, snippet):
         return pat.sub(lambda _m: block, norm, count=1)
     if re.search(r"<!--\s*CORE-RULES-SYNC-BEGIN(?:（[^）]*）)?\s*-->", norm):
         raise ValueError("目标文件存在未闭合的 CORE-RULES-SYNC-BEGIN 标记，拒绝追加重复受控块")
+    # 平滑接管自家安装器写入的初始标记块，解除与 foreign_markers 的双向互锁
+    adopt_list = adopt_markers if adopt_markers is not None else ["BEGIN: engineering-habits-core"]
+    for mk in adopt_list:
+        if mk == "BEGIN: engineering-habits-core":
+            apat = re.compile(r"<!--\s*BEGIN:\s*engineering-habits-core\s*-->[\s\S]*?<!--\s*END:\s*engineering-habits-core\s*-->\n?")
+            if apat.search(norm):
+                return apat.sub(lambda _m: block, norm, count=1)
+            if "BEGIN: engineering-habits-core" in norm:
+                raise ValueError("目标文件存在未闭合的 BEGIN: engineering-habits-core 标记，拒绝追加重复受控块")
     sep = (norm.rstrip() + "\n\n") if norm.strip() else ""
     return sep + block
 
@@ -194,17 +203,22 @@ def build_pointer(root, index_path, snippet):
     )
 
 
-def build_summary(root, src_path, snippet):
+def build_summary(root, src_path, snippet, facts=None, collect_live=True):
     ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    facts = livefacts.collect(root=root)
-    body = livefacts.render(_read_utf8(src_path), facts=facts, root=root).rstrip()
+    raw_src = _read_utf8(src_path)
+    need_facts = collect_live or ("{{" in raw_src and "}}" in raw_src)
+    if need_facts and facts is None:
+        facts = livefacts.collect(root=root)
+    body = (livefacts.render(raw_src, facts=facts, root=root) if facts else raw_src).rstrip()
+    f_map = facts or {}
     snap = "\n".join([
         SNAPSHOT_HEAD,
         "## 运行时快照（同步时现采）",
-        f"- 磁盘：{facts.get('磁盘剩余', '未测')}",
-        f"- 内存：{facts.get('内存', '未测')}",
-        f"- 代理：{facts.get('代理状态', '未测')}",
-        f"- 核对：{facts.get('核对日期', '未测')}",
+        f"- 磁盘：{f_map.get('磁盘剩余', '未测')}",
+        f"- 内存：{f_map.get('内存', '未测')}",
+        f"- 默认模型：{f_map.get('默认模型', '未测')}",
+        f"- 代理：{f_map.get('代理状态', '未测')}",
+        f"- 核对：{f_map.get('核对日期', '未测')}",
         SNAPSHOT_TAIL,
     ])
     return f"<!-- 由 sync.py 生成，勿手改。 -->\n{GEN_TIME_PREFIX}{ts}\n\n{snippet}\n\n{body}\n\n{snap}\n"
@@ -238,7 +252,7 @@ def _prune_backups(backup_dir, keep):
     if not os.path.isdir(backup_dir):
         return 0
     ts_dirs = sorted(
-        (n for n in os.listdir(backup_dir) if re.fullmatch(r"\d{8}-\d{6}", n) and os.path.isdir(os.path.join(backup_dir, n))),
+        (n for n in os.listdir(backup_dir) if re.fullmatch(r"\d{8}-\d{6}(?:-\d+)?", n) and os.path.isdir(os.path.join(backup_dir, n))),
         reverse=True,
     )
     removed = 0
@@ -294,6 +308,7 @@ def cmd_check(root, cfg):
     summaries = _filter_targets(cfg, "summary_sources")
     markers = _filter_list(cfg, "marker_targets")
     foreign = cfg.get("foreign_markers", [])
+    adopt = cfg.get("adopt_markers", ["BEGIN: engineering-habits-core"])
     exclude = cfg.get("envtools_exclude_prefixes", ["00-", "topic."])
 
     for target, idx_ref in pointers.items():
@@ -307,6 +322,7 @@ def cmd_check(root, cfg):
         else:
             print(f"  [已同步·指针] {target}")
 
+    cached_facts = None
     for src, target in summaries.items():
         if not os.path.isfile(src):
             print(f"  [缺失·摘要源] {src}")
@@ -315,7 +331,10 @@ def cmd_check(root, cfg):
         if os.path.isfile(target) and _has_foreign_marker(_read_utf8(target), foreign):
             print(f"  [跳过·外部托管] {target}")
             continue
-        want = build_summary(root, src, snippet)
+        raw_src = _read_utf8(src)
+        if "{{" in raw_src and "}}" in raw_src and cached_facts is None:
+            cached_facts = livefacts.collect(root=root)
+        want = build_summary(root, src, snippet, facts=cached_facts, collect_live=False)
         if not os.path.isfile(target) or strip_volatile(_read_utf8(target)) != strip_volatile(want):
             print(f"  [不一致·摘要] {target}")
             ok = False
@@ -332,7 +351,7 @@ def cmd_check(root, cfg):
             print(f"  [跳过·外部托管] {target}")
             continue
         try:
-            want = apply_marker_block(cur, snippet)
+            want = apply_marker_block(cur, snippet, adopt_markers=adopt)
         except ValueError as exc:
             print(f"  [错误·受控块] {target}: {exc}")
             ok = False
@@ -371,6 +390,7 @@ def cmd_sync(root, cfg, canary=False, skip_audit=False):
     docs = _load_rules_docs(root)
     snippet = _load_snippet(root, cfg)
     foreign = cfg.get("foreign_markers", [])
+    adopt = cfg.get("adopt_markers", ["BEGIN: engineering-habits-core"])
     exclude = cfg.get("envtools_exclude_prefixes", ["00-", "topic."])
     keep = int(cfg.get("max_backups", 4) or 4)
     backup_dir = _backup_dir_for(root, cfg)
@@ -402,10 +422,11 @@ def cmd_sync(root, cfg, canary=False, skip_audit=False):
             seen_p.add(ap)
             dedup_backup.append(p)
 
-    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:19]
     bdir = os.path.join(backup_dir, ts)
     os.makedirs(bdir, exist_ok=True)
     manifest = []
+    created_targets = []
     for i, target in enumerate(dedup_backup):
         if os.path.isfile(target):
             flat = f"{i:02d}__{os.path.basename(target)}"
@@ -417,7 +438,12 @@ def cmd_sync(root, cfg, canary=False, skip_audit=False):
                 "bytes": os.path.getsize(target),
                 "sha256": _sha256_file(dst_bak),
             })
-    _write_atomic(os.path.join(bdir, "manifest.json"), json.dumps({"created": ts, "files": manifest}, ensure_ascii=False, indent=2) + "\n")
+        else:
+            created_targets.append(target)
+    _write_atomic(
+        os.path.join(bdir, "manifest.json"),
+        json.dumps({"created": ts, "files": manifest, "created_targets": created_targets}, ensure_ascii=False, indent=2) + "\n",
+    )
 
     # 原子切换 last/：先拷至临时目录，再换名保留回滚余地，避免中途失败丢失旧 last
     last_dir = os.path.join(backup_dir, "last")
@@ -454,6 +480,7 @@ def cmd_sync(root, cfg, canary=False, skip_audit=False):
         _write_atomic(target, want)
         written += 1
 
+    cached_facts = livefacts.collect(root=root) if summaries else None
     for src, target in summaries.items():
         if not os.path.isfile(src):
             print(f"  [跳过·缺摘要源] {src}")
@@ -462,7 +489,7 @@ def cmd_sync(root, cfg, canary=False, skip_audit=False):
             print(f"  [跳过·外部托管] {target}")
             skipped_foreign += 1
             continue
-        want = build_summary(root, src, snippet)
+        want = build_summary(root, src, snippet, facts=cached_facts, collect_live=True)
         if os.path.isfile(target) and strip_volatile(_read_utf8(target)) == strip_volatile(want):
             continue
         _write_atomic(target, want)
@@ -475,7 +502,7 @@ def cmd_sync(root, cfg, canary=False, skip_audit=False):
             skipped_foreign += 1
             continue
         try:
-            want = apply_marker_block(cur, snippet)
+            want = apply_marker_block(cur, snippet, adopt_markers=adopt)
         except ValueError as exc:
             print(f"  [错误·受控块] {target}: {exc}")
             return 1
@@ -524,12 +551,27 @@ def cmd_restore(root, cfg):
             continue
         _write_atomic(dst, _read_utf8(src))
         restored += 1
-    print(f"[已确认] 已从 {man.get('created')} 备份恢复 {restored} 个文件。")
+
+    allowed_targets = {
+        os.path.abspath(p)
+        for p in (
+            list(_filter_targets(cfg, "pointer_targets").keys())
+            + list(_filter_targets(cfg, "summary_sources").values())
+            + _filter_list(cfg, "marker_targets")
+            + [os.path.join(root, "INDEX-DIGEST.md"), os.path.join(root, "ENV-TOOLS.txt")]
+        )
+    }
+    removed = 0
+    for cpath in man.get("created_targets", []):
+        if os.path.abspath(cpath) in allowed_targets and os.path.isfile(cpath):
+            os.unlink(cpath)
+            removed += 1
+    print(f"[已确认] 已从 {man.get('created')} 备份恢复 {restored} 个文件（清理新建 {removed} 个）。")
     return 0
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.0.1 单一源同步器")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.0.2 单一源同步器")
     parser.add_argument("--root", default=DEFAULT_ROOT, help="规则根目录")
     parser.add_argument("--check", action="store_true", help="只读检查同步与路由状态")
     parser.add_argument("--audit", action="store_true", help="运行引用审计")
