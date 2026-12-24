@@ -1,6 +1,10 @@
 # engineering-habits-kit
 
-给 AI 编程助手（Antigravity、Codex、Claude Code、OpenCode、Kimi Code、Cursor 等）用的轻量工程规则与技能套件，当前版本 **v2.1.0**。
+面向多种 AI 编程 Agent 的工程行为规范与安全防护工具包
+
+它将工程纪律、操作流程和基础安全约束集中维护，再适配到不同 Agent 客户端，让不同工具在执行软件工程任务时，尽可能遵循相同的基本标准
+
+当前版本 **v2.1.0**。
 
 ## 主要功能
 
