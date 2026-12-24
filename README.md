@@ -42,4 +42,4 @@ bash install.sh --mirror gh-proxy
 
 ## 许可证与说明
 
-本项目采用 [MIT License](LICENSE) 开源，由个人维护；不同系统、终端或 Agent 客户端版本的兼容性无法保证。有问题或建议请联进QQ群[832560442]或者提 [Issue](https://github.com/Aston-x/engineering-habits-kit/issues)。
+本项目采用 [MIT License](LICENSE) 开源，由个人维护；不同系统、终端或 Agent 客户端版本的兼容性无法保证。有问题或建议请联进QQ群 [832560442] ,或者提 [Issue](https://github.com/Aston-x/engineering-habits-kit/issues)。
