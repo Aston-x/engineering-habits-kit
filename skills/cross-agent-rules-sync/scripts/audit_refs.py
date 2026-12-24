@@ -36,7 +36,7 @@ REL_DOC_RE = re.compile(
 )
 LEAD_EXAMPLE_RE = re.compile(r"(?:例：|例如|形如|比如|示例|假设|已不存在|已失效|已停用|已卸载|旧路径)[^\n]{0,12}$")
 TAIL_INTENTIONAL_RE = re.compile(r"^[^\n]{0,16}(?:已不存在|已失效|已停用|已卸载|已删)")
-DATE_SEG_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+DATE_SEG_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:\.(?:log|jsonl|txt|md))?$", re.IGNORECASE)
 PLACEHOLDER_RE = re.compile(r"<[^>]*>|YYYY|\*|\.\.\.")
 
 

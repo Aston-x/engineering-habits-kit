@@ -8,6 +8,7 @@ AGENTS="auto"
 HOME_OVERRIDE=""
 OPEN_PORTAL=0
 DRY_RUN=0
+KEEP_SYNC_MANAGED=0
 HAD_FAILURE=0
 
 usage() {
@@ -21,6 +22,7 @@ usage() {
   --plugins id1,id2                      额外安装选装开源插件（仅命中 Antigravity 时写入 .gemini）
   --agents auto|all|antigravity,doubao   指定目标 Agent（默认 auto，规则见 agents-map.json）
   --home <路径>                          覆盖默认目标用户主目录
+  --keep-sync-managed                    保留外部 sync.py 托管块不覆盖（默认扫出所有旧规则并完全覆盖）
   --open-portal                          安装完成后尝试打开离线插件选装页
   -h, --help                             显示帮助
 EOF
@@ -43,6 +45,7 @@ while [ $# -gt 0 ]; do
     --agents) require_value "$1" "$#"; AGENTS="$2"; shift 2 ;;
     --home) require_value "$1" "$#"; HOME_OVERRIDE="$2"; shift 2 ;;
     --open-portal) OPEN_PORTAL=1; shift ;;
+    --keep-sync-managed) KEEP_SYNC_MANAGED=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[错误] 无法识别的参数: $1（使用 --help 查看用法）" >&2; exit 2 ;;
   esac
@@ -58,7 +61,7 @@ AGENTS_MAP_FILE="$REPO_ROOT/agents-map.json"
 CATALOG_FILE="$REPO_ROOT/plugins-catalog.json"
 PLUGIN_SRC="$REPO_ROOT/antigravity-plugin/engineering-habits-kit"
 SKILLS_SRC="$REPO_ROOT/skills"
-MANAGED_MARKER_RE='CORE-RULES-SYNC-BEGIN|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护'
+MANAGED_MARKER_RE='CORE-RULES-SYNC-BEGIN|BEGIN:[[:space:]]*engineering-habits|BEGIN:[[:space:]]*ai-habits|AI-HABITS(-RULES)?-BEGIN|rules-sync-begin|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护'
 CORE_COMMITTED=0
 TX_LOG_FILE=""
 
@@ -111,7 +114,9 @@ cleanup_tx() {
   if [ "$rc" -ne 0 ] && [ "$CORE_COMMITTED" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
     tx_rollback
   fi
-  [ -n "$TX_LOG_FILE" ] && rm -f "$TX_LOG_FILE"
+  if [ -n "$TX_LOG_FILE" ]; then
+    rm -f "$TX_LOG_FILE"
+  fi
 }
 trap cleanup_tx EXIT
 
@@ -145,9 +150,9 @@ done
 PY_LABEL="${PY_BIN:+$(basename "$PY_BIN")}"
 PY_LABEL="${PY_LABEL:-python3}"
 
-APP_VER="2.0.2"
+APP_VER="2.1.0"
 if [ -n "$PY_BIN" ]; then
-  APP_VER="$("$PY_BIN" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("version", "2.0.2"))' "$CATALOG_FILE" 2>/dev/null || echo "2.0.2")"
+  APP_VER="$("$PY_BIN" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("version", "2.1.0"))' "$CATALOG_FILE" 2>/dev/null || echo "2.1.0")"
 fi
 
 MIRROR_PREFIX=""
@@ -256,13 +261,45 @@ if [ "$DRY_RUN" -eq 1 ]; then
   for row in "${SELECTED_ROWS[@]}"; do
     IFS=$'\t' read -r aid aname akind arule askill areason <<< "$row"
     echo "[预览] $aid -> 规则: $arule | 技能: $askill"
+    if [ -n "$PY_BIN" ]; then
+      "$PY_BIN" - "$arule" "$KEEP_SYNC_MANAGED" "$aid" "$HAS_ANTIGRAVITY" <<'PYEOF'
+import os, re, sys
+rule_p, keep_sync, aid, has_ag = sys.argv[1], sys.argv[2] == "1", sys.argv[3], sys.argv[4] == "1"
+MARKER_RE = re.compile(r"CORE-RULES-SYNC-BEGIN|BEGIN:\s*engineering-habits|BEGIN:\s*ai-habits|AI-HABITS(?:-RULES)?-BEGIN|rules-sync-begin|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护", re.I)
+LEGACY_NAME_RE = re.compile(r"^(?:00-machine-rules|00-core-rules|00-ai-habits|00-habits|ai-habits.*|engineering-habits.*|core-rules.*|rules-sync.*)\.(?:md|mdc)$", re.I)
+if os.path.isfile(rule_p):
+    txt = open(rule_p, "r", encoding="utf-8", errors="replace").read()
+    if MARKER_RE.search(txt):
+        lbl = "跳过（--keep-sync-managed）" if keep_sync else ("拟剥离旧规则避免与插件双重注入" if aid == "antigravity" and has_ag else "拟剥离所有旧规则块并覆盖写入唯一新块")
+        print(f"[预览·旧规则] {lbl}: {rule_p}")
+d = os.path.dirname(rule_p)
+if os.path.isdir(d):
+    cur_abs = os.path.abspath(rule_p)
+    for fn in sorted(os.listdir(d)):
+        if not fn.lower().endswith((".md", ".mdc")):
+            continue
+        fp = os.path.join(d, fn)
+        if not os.path.isfile(fp) or os.path.abspath(fp) == cur_abs:
+            continue
+        by_name = bool(LEGACY_NAME_RE.match(fn))
+        by_marker = False
+        if not by_name:
+            try:
+                by_marker = bool(MARKER_RE.search(open(fp, "r", encoding="utf-8", errors="replace").read()))
+            except Exception:
+                pass
+        if by_name or by_marker:
+            why = "旧文件名+旧标记" if (by_name and by_marker) else ("旧规则标记" if by_marker else "旧规则文件名")
+            print(f"[预览·拟清理旧规则文件] ({why}) {fp}")
+PYEOF
+    fi
   done
   if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
     echo "[预览] 将部署 Antigravity 本体插件: $TARGET_HOME/.gemini/config/plugins/engineering-habits-kit"
   else
     echo "[预览] 未命中 Antigravity，跳过创建 .gemini/config/plugins/"
   fi
-  [ -n "$PLUGINS" ] && echo "[预览] 选装插件参数: $PLUGINS（镜像: $MIRROR）"
+  if [ -n "$PLUGINS" ]; then echo "[预览] 选装插件参数: $PLUGINS（镜像: $MIRROR）"; fi
   exit 0
 fi
 
@@ -369,10 +406,118 @@ backup_file() {
   fi
 }
 
+clean_legacy_siblings_and_target() {
+  local rule_path="$1"
+  local agent_name="$2"
+  local mode="$3" # "siblings" | "ag_global"
+  if [ -z "$PY_BIN" ]; then
+    return 0
+  fi
+  local out
+  out="$(PYTHONUTF8=1 "$PY_BIN" - "$rule_path" "$BACKUP_ROOT" "$KEEP_SYNC_MANAGED" "$mode" <<'PYEOF'
+import os, re, shutil, sys
+
+rule_p, bak_root, keep_sync, mode = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4]
+MARKER_RE = re.compile(r"CORE-RULES-SYNC-BEGIN|BEGIN:\s*engineering-habits|BEGIN:\s*ai-habits|AI-HABITS(?:-RULES)?-BEGIN|rules-sync-begin|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护", re.I)
+BLOCK_PATS = [
+    re.compile(r"<!--\s*CORE-RULES-SYNC-BEGIN[^>]*-->[\s\S]*?<!--\s*CORE-RULES-SYNC-END[^>]*-->\n?", re.I),
+    re.compile(r"<!--\s*BEGIN:\s*engineering-habits(?:-core)?[^>]*-->[\s\S]*?<!--\s*END:\s*engineering-habits(?:-core)?[^>]*-->\n?", re.I),
+    re.compile(r"<!--\s*BEGIN:\s*ai-habits[^>]*-->[\s\S]*?<!--\s*END:\s*ai-habits[^>]*-->\n?", re.I),
+    re.compile(r"<!--\s*AI-HABITS(?:-RULES)?-BEGIN[^>]*-->[\s\S]*?<!--\s*AI-HABITS(?:-RULES)?-END[^>]*-->\n?", re.I),
+    re.compile(r"<!--\s*rules-sync-begin[^>]*-->[\s\S]*?<!--\s*rules-sync-end[^>]*-->\n?", re.I),
+]
+OPEN_RE = re.compile(r"<!--\s*(?:CORE-RULES-SYNC-BEGIN|BEGIN:\s*engineering-habits(?:-core)?|BEGIN:\s*ai-habits|AI-HABITS(?:-RULES)?-BEGIN|rules-sync-begin)[^>]*-->", re.I)
+HDR_RE = re.compile(r"^(?:<!--\s*(?:managed-by-sync|本文件由\s*sync\.py\s*自动生成|由\s*sync\.py\s*(?:生成|维护))[^>]*-->|#\s*本文件由\s*sync\.py\s*自动生成.*)\s*\n?", re.I | re.M)
+LEGACY_NAME_RE = re.compile(r"^(?:00-machine-rules|00-core-rules|00-ai-habits|00-habits|ai-habits.*|engineering-habits.*|core-rules.*|rules-sync.*)\.(?:md|mdc)$", re.I)
+
+def strip_blocks(text, label):
+    norm = text.replace("\r\n", "\n")
+    removed = 0
+    for pat in BLOCK_PATS:
+        norm, n = pat.subn("", norm)
+        removed += n
+    if OPEN_RE.search(norm):
+        print(f"[错误] 目标文件存在未闭合的旧规则开始标记，拒绝盲删个人内容: {label}", file=sys.stderr)
+        sys.exit(1)
+    norm, n = HDR_RE.subn("", norm)
+    removed += n
+    kept = []
+    for ln in norm.split("\n"):
+        if re.match(r"^(?:生成时间|入口路由|症状索引|规则总入口)[：:]", ln):
+            removed += 1
+            continue
+        kept.append(ln)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip(), removed
+
+def clean_one(fp, strict_name=False):
+    if not os.path.isfile(fp):
+        return None
+    old = open(fp, "r", encoding="utf-8", errors="replace").read()
+    has_marker = bool(MARKER_RE.search(old))
+    if not has_marker and not strict_name:
+        return None
+    if keep_sync and has_marker:
+        return ("SKIPPED_SYNC", fp, "")
+    cleaned, removed = strip_blocks(old, fp)
+    if removed == 0 and not strict_name:
+        return None
+    leg_dir = os.path.join(bak_root, "legacy-rules")
+    os.makedirs(leg_dir, exist_ok=True)
+    safe = re.sub(r"[:/\\]+", "_", fp).strip("_")
+    bak_p = os.path.join(leg_dir, safe)
+    shutil.copy2(fp, bak_p)
+    if not cleaned or (strict_name and not has_marker):
+        os.remove(fp)
+        return ("MOVED_LEGACY", fp, bak_p)
+    tmp = f"{fp}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(cleaned + "\n")
+    os.replace(tmp, fp)
+    return ("CLEANED_LEGACY", fp, bak_p)
+
+results = []
+if mode == "ag_global":
+    r = clean_one(rule_p, strict_name=False)
+    if r:
+        results.append(r)
+else:
+    d = os.path.dirname(rule_p)
+    if os.path.isdir(d):
+        cur_abs = os.path.abspath(rule_p)
+        for fn in sorted(os.listdir(d)):
+            if not fn.lower().endswith((".md", ".mdc")):
+                continue
+            fp = os.path.join(d, fn)
+            if not os.path.isfile(fp) or os.path.abspath(fp) == cur_abs:
+                continue
+            r = clean_one(fp, strict_name=bool(LEGACY_NAME_RE.match(fn)))
+            if r:
+                results.append(r)
+for st, fp, bp in results:
+    print(f"{st}\t{fp}\t{bp}")
+PYEOF
+  )" || return 1
+  local st fp bp
+  while IFS=$'\t' read -r st fp bp; do
+    st="${st%$'\r'}"
+    [ -n "$st" ] || continue
+    bp="${bp%$'\r'}"
+    if [ "$st" = "MOVED_LEGACY" ]; then
+      tx_record "restore_file" "$fp" "$bp"
+      echo "[已清理] $agent_name 旧规则文件（已备份并移出加载目录）: $fp"
+    elif [ "$st" = "CLEANED_LEGACY" ]; then
+      tx_record "restore_file" "$fp" "$bp"
+      echo "[已清理] $agent_name 旧规则区块（已保留个人正文）: $fp"
+    elif [ "$st" = "SKIPPED_SYNC" ]; then
+      echo "[已跳过] $agent_name 旧规则文件（--keep-sync-managed）: $fp"
+    fi
+  done <<< "$out"
+}
+
 upsert_marker_block() {
   local target="$1"
   local core_file="$2"
-  if [ -f "$target" ] && grep -Eq "$MANAGED_MARKER_RE" "$target" 2>/dev/null; then
+  if [ "$KEEP_SYNC_MANAGED" -eq 1 ] && [ -f "$target" ] && grep -Eq "$MANAGED_MARKER_RE" "$target" 2>/dev/null; then
     echo "SKIPPED_SYNC"
     return 0
   fi
@@ -393,19 +538,33 @@ import os, re, sys
 target, core_path, btag, etag = sys.argv[1:5]
 core = open(core_path, "r", encoding="utf-8").read().replace("\r\n", "\n").strip()
 block = f"{btag}\n{core}\n{etag}\n"
+BLOCK_PATS = [
+    re.compile(r"<!--\s*CORE-RULES-SYNC-BEGIN[^>]*-->[\s\S]*?<!--\s*CORE-RULES-SYNC-END[^>]*-->\n?", re.I),
+    re.compile(r"<!--\s*BEGIN:\s*engineering-habits(?:-core)?[^>]*-->[\s\S]*?<!--\s*END:\s*engineering-habits(?:-core)?[^>]*-->\n?", re.I),
+    re.compile(r"<!--\s*BEGIN:\s*ai-habits[^>]*-->[\s\S]*?<!--\s*END:\s*ai-habits[^>]*-->\n?", re.I),
+    re.compile(r"<!--\s*AI-HABITS(?:-RULES)?-BEGIN[^>]*-->[\s\S]*?<!--\s*AI-HABITS(?:-RULES)?-END[^>]*-->\n?", re.I),
+    re.compile(r"<!--\s*rules-sync-begin[^>]*-->[\s\S]*?<!--\s*rules-sync-end[^>]*-->\n?", re.I),
+]
+OPEN_RE = re.compile(r"<!--\s*(?:CORE-RULES-SYNC-BEGIN|BEGIN:\s*engineering-habits(?:-core)?|BEGIN:\s*ai-habits|AI-HABITS(?:-RULES)?-BEGIN|rules-sync-begin)[^>]*-->", re.I)
+HDR_RE = re.compile(r"^(?:<!--\s*(?:managed-by-sync|本文件由\s*sync\.py\s*自动生成|由\s*sync\.py\s*(?:生成|维护))[^>]*-->|#\s*本文件由\s*sync\.py\s*自动生成.*)\s*\n?", re.I | re.M)
 if os.path.exists(target):
     old = open(target, "r", encoding="utf-8").read().replace("\r\n", "\n")
-    pat = re.escape(btag) + r"[\s\S]*?" + re.escape(etag) + r"\n?"
-    if re.search(pat, old):
-        new = re.sub(pat, lambda _m: block, old)
-        status = "UPDATED"
-    elif btag in old:
-        print(f"[错误] 目标文件存在未闭合的开始标记，拒绝改写: {target}", file=sys.stderr)
+    removed = 0
+    norm = old
+    for pat in BLOCK_PATS:
+        norm, n = pat.subn("", norm)
+        removed += n
+    if OPEN_RE.search(norm):
+        print(f"[错误] 目标文件存在未闭合的旧规则开始标记，拒绝改写: {target}", file=sys.stderr)
         sys.exit(1)
-    else:
-        sep = (old.rstrip() + "\n\n") if old.strip() else ""
-        new = sep + block
-        status = "APPENDED"
+    norm, n = HDR_RE.subn("", norm)
+    removed += n
+    kept = [ln for ln in norm.split("\n") if not re.match(r"^(?:生成时间|入口路由|症状索引|规则总入口)[：:]", ln)]
+    removed += (len(norm.split("\n")) - len(kept))
+    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    sep = (cleaned + "\n\n") if cleaned else ""
+    new = sep + block
+    status = f"REPLACED_LEGACY({removed})" if removed > 0 else "APPENDED"
 else:
     new = block
     status = "CREATED"
@@ -424,15 +583,18 @@ PYEOF
     fi
     echo "$py_out"
   else
-    if [ -f "$target" ] && grep -q "$begin_tag" "$target" 2>/dev/null; then
-      if ! grep -q "$end_tag" "$target" 2>/dev/null; then
+    if [ -f "$target" ] && grep -Eq "$MANAGED_MARKER_RE" "$target" 2>/dev/null; then
+      if grep -q "$begin_tag" "$target" 2>/dev/null && ! grep -q "$end_tag" "$target" 2>/dev/null; then
         echo "[错误] 目标文件存在未闭合的开始标记，拒绝改写: $target" >&2
         return 1
       fi
       local tmp="${target}.tmp.$$"
       awk -v b="$begin_tag" -v e="$end_tag" '
+        /CORE-RULES-SYNC-BEGIN|BEGIN: engineering-habits|BEGIN: ai-habits|AI-HABITS(-RULES)?-BEGIN|rules-sync-begin/ {skip=1; next}
+        /CORE-RULES-SYNC-END|END: engineering-habits|END: ai-habits|AI-HABITS(-RULES)?-END|rules-sync-end/ {skip=0; next}
         $0==b {skip=1; next}
         $0==e {skip=0; next}
+        /managed-by-sync|本文件由 sync\.py 自动生成/ {next}
         !skip {print}
       ' "$target" > "$tmp"
       mv "$tmp" "$target"
@@ -456,7 +618,7 @@ PYEOF
 
 write_standalone_rule() {
   local target="$1"
-  if [ -f "$target" ] && grep -Eq "$MANAGED_MARKER_RE" "$target" 2>/dev/null; then
+  if [ "$KEEP_SYNC_MANAGED" -eq 1 ] && [ -f "$target" ] && grep -Eq "$MANAGED_MARKER_RE" "$target" 2>/dev/null; then
     echo "SKIPPED_SYNC"
     return 0
   fi
@@ -547,11 +709,16 @@ else
   echo "[已跳过] 未命中 Antigravity，跳过部署 .gemini/config/plugins/engineering-habits-kit"
 fi
 
-# 3. 落地各 Agent 常驻规则
+# 3. 清理同目录旧规则并落地各 Agent 常驻规则（默认扫出所有旧规则并完全覆盖）
 for row in "${SELECTED_ROWS[@]}"; do
   IFS=$'\t' read -r aid aname akind arule askill areason <<< "$row"
-  if [ "$aid" = "antigravity" ] && [ "$HAS_ANTIGRAVITY" -eq 1 ] && [ ! -f "$arule" ]; then
-    echo "[已跳过] Antigravity 全局 GEMINI.md（已由本体插件 rules/AGENTS.md 注入常驻底线，避免双重占用上下文）: $arule"
+  clean_legacy_siblings_and_target "$arule" "$aname" "siblings"
+  if [ "$aid" = "antigravity" ] && [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
+    if [ ! -f "$arule" ]; then
+      echo "[已跳过] Antigravity 全局 GEMINI.md（已由本体插件 rules/AGENTS.md 注入常驻底线，避免双重占用上下文）: $arule"
+    else
+      clean_legacy_siblings_and_target "$arule" "$aname" "ag_global"
+    fi
     continue
   fi
   if [ "$akind" = "standalone" ]; then
@@ -560,7 +727,7 @@ for row in "${SELECTED_ROWS[@]}"; do
     res="$(upsert_marker_block "$arule" "$CORE_RULE_FILE")"
   fi
   if [ "$res" = "SKIPPED_SYNC" ]; then
-    echo "[已跳过] $aname 硬规则（检测到外部同步托管标记）: $arule"
+    echo "[已跳过] $aname 硬规则（--keep-sync-managed）: $arule"
   elif [ -f "$arule" ]; then
     echo "[已确认] $aname 硬规则 ($res): $arule"
   else

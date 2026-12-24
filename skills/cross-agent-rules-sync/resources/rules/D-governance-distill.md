@@ -8,10 +8,17 @@
 - **同体系单标记与跨体系互斥**：本体系内部统一使用 `<!-- CORE-RULES-SYNC-BEGIN -->` / `<!-- CORE-RULES-SYNC-END -->`；通过 `adopt_markers` 平滑接管自家安装器写入的初始块（`BEGIN: engineering-habits-core`），同时保留 `foreign_markers` 互斥跳过外部托管块。
 - **原子写、金丝雀与备份轮转**：写入一律走临时文件 + `os.replace`；支持 `--canary` 先同步单个主力宿主核验无误再推其余；备份目录支持外置重定向（保护紧缺系统盘），按 `max_backups` 轮转并保留 `last` 一键回退。
 - **安装覆盖只移不删**：更新已有技能或插件目录前，先将旧目录移动至备份目录并校验非空，再写入新内容；失败时保留备份并打印恢复命令，禁止无备份 `rm -rf`。
+- **不留空壳与直接改正文**：结论被推翻时直接改正文只留正确一套；引用路径/端口/目录/命令已不存在时直接删该条，禁止留「已失效」空壳（删前先确认环境变量已展开、非沙箱缺变量误报）。
+- **修改签名**：Agent 实质修改规则条目（结论/判据/路径/参数/新增）后，可在该条目末尾留 `修改签名：<名字> <YYYY-MM-DD>`（多签名用 `｜ ` 分隔、新的在前，只留最近两次）；改错别字、调格式、删失效条目及生成物不签。
 
 ## 脱敏发布门禁 {#distill-gate}
 
-- **三态 fail-closed**：`distill_check.py` 严格区分 `CLEAN`（exit `0`）/ `FINDINGS`（exit `1`）/ `INCOMPLETE`（exit `2`）；目标不存在、扫描文件数为 0、任一文件不可读或解码失败一律返回 `INCOMPLETE`。
+- **本机源与外发产物解耦（路线 A）**：本机私有权威源（`config.json`、`summaries/` 及实装专项文档）可含本机路径，不参与 `distill_check.py` 自扫；脱敏门禁仅扫描对外发布产物（`distilled/`、待发 `.zip` 与待发布 Git 历史）。
+- **精简蒸馏边界（单向生成，不可逆）**：规则源 → `distilled/`；本机始终直接读权威源，严禁反向覆写。
+  - **D1 脱敏硬约束**：外发产物严禁含绝对路径、用户名、机器名、账号 ID、UUID、硬件配置、具体端口、模型路径与任何凭据；不确定即删或占位化。
+  - **D2 保留范围**：同步/审计/守卫脚本机制、通用工程纪律与方法论、触发路由与索引结构。
+  - **D3 剥离范围**：本机环境事实、磁盘容量/端口/驱动表、个人项目专属文档与具体踩坑数值（通用判据可剥离具体值后保留）。
+- **三态 fail-closed**：`distill_check.py` 严格区分 `CLEAN`（exit `0`）/ `FINDINGS`（exit `1`）/ `INCOMPLETE`（exit `2`）；目标不存在、扫描文件数为 0、任一文件不可读或解码失败一律返回 `INCOMPLETE`。`health_check.py --distill` 若无外发目录 `distilled/` 则显式报 `SKIPPED`，绝不冒充 `CLEAN`。
 - **零宽松豁免**：禁止跳过全部注释行、禁止整文件豁免 `README.md`、禁止同行含尖括号就整段跳过；仅精确豁免已知占位符 token；路径白名单必须使用 `commonpath` / `is_relative_to` 边界校验。
 - **全范围覆盖**：密钥正则须覆盖 `ghp_`、`github_pat_`、`AKIA`、`AIza`、`PRIVATE KEY` 等常见凭据及 Windows/Unix/GitBash 主目录；扩展名覆盖 `.js/.ts/.env/.ini/.cfg/.xml/.pem/.key` 并拦截二进制密钥与数据库容器；发布前同时扫描打包产物（如 `.zip` 包内条目）与待发布 Git 历史（`distill_check.py --git-commits <N>`）。
 

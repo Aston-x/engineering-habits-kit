@@ -228,10 +228,45 @@ def check_entrypoints(root: Path, cfg: dict):
     return errors, snip_sha
 
 
+def check_dsh_guard(root: Path, cfg: dict):
+    """检查 config.json 可选配置的宿主守卫接线是否仍存在（纯配置驱动）。"""
+    dg = cfg.get("dsh_guard")
+    if not isinstance(dg, dict) or not dg:
+        return []
+    pkg_raw = str(dg.get("profile_package_json") or "").strip()
+    plugin_name = str(dg.get("plugin_name") or "").strip()
+    entry_raw = str(dg.get("plugin_entry") or "").strip()
+    adapter_raw = str(dg.get("adapter_script") or "").strip()
+    if not pkg_raw or pkg_raw.startswith("<"):
+        return []
+    errors = []
+    pkg_p = Path(pkg_raw)
+    if not pkg_p.is_file():
+        errors.append(f"[宿主守卫漂移] profile package.json 缺失: {pkg_p}")
+        return errors
+    try:
+        pkg_data = json.loads(pkg_p.read_text(encoding="utf-8"))
+    except Exception as exc:
+        errors.append(f"[宿主守卫漂移] profile package.json 解析失败: {exc}")
+        return errors
+    deps = pkg_data.get("dependencies") if isinstance(pkg_data.get("dependencies"), dict) else {}
+    bundles = (pkg_data.get("dsh") or {}).get("profile", {}).get("bundles") or []
+    if plugin_name and plugin_name not in deps:
+        errors.append(f"[宿主守卫漂移] dependencies 缺少 {plugin_name}")
+    if plugin_name and plugin_name not in bundles:
+        errors.append(f"[宿主守卫漂移] dsh.profile.bundles 缺少 {plugin_name}")
+    if entry_raw and not Path(entry_raw).is_file():
+        errors.append(f"[宿主守卫漂移] 插件入口缺失: {entry_raw}")
+    if adapter_raw and not Path(adapter_raw).is_file():
+        errors.append(f"[宿主守卫漂移] 适配器脚本缺失: {adapter_raw}")
+    return errors
+
+
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.0.2 健康体检器")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.0 健康体检器")
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="规则根目录")
-    parser.add_argument("--distill", action="store_true", help="同时执行 fail-closed 脱敏门禁")
+    parser.add_argument("--distill", action="store_true", help="同时执行 fail-closed 脱敏门禁（仅扫外发产物目录）")
+    parser.add_argument("--distill-target", default="", help="外发脱敏产物目录/压缩包（覆盖 config.json distill_target；留空则查 <root>/distilled）")
     parser.add_argument("--words", default="", help="可选脱敏敏感词表路径")
     parser.add_argument("--strict", action="store_true", help="建议项也视为失败")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
@@ -243,17 +278,31 @@ def main():
     e_enc, w_bud, enc_cnt = check_encoding_and_budgets(root, cfg)
     e_sym, sym_cnt = check_symptom_anchors(root)
     e_ep, snip_sha = check_entrypoints(root, cfg)
+    e_host = check_dsh_guard(root, cfg)
     rc_ref = audit_refs.audit(root=str(root), quiet=True)
     e_ref = [] if rc_ref == 0 else [f"[引用审计] exit={rc_ref}"]
 
     e_distill = []
     distill_status = "SKIPPED"
     if args.distill:
-        distill_status, info = distill_check.scan_target(str(root), words_path=args.words)
-        if distill_status != "CLEAN":
-            e_distill.append(f"[脱敏门禁] {distill_status}: {info['reason']}")
+        # 路线 A：本机权威源可含本机路径，不参与自扫；仅扫外发产物目标。
+        explicit_dt = args.distill_target.strip() or str(cfg.get("distill_target", "")).strip()
+        default_dt = root / "distilled"
+        if explicit_dt:
+            dt_path = Path(explicit_dt)
+            if not dt_path.is_absolute():
+                dt_path = root / dt_path
+            distill_status, info = distill_check.scan_target(str(dt_path), words_path=args.words)
+            if distill_status != "CLEAN":
+                e_distill.append(f"[脱敏门禁] {distill_status}: {info['reason']} ({dt_path})")
+        elif default_dt.exists():
+            distill_status, info = distill_check.scan_target(str(default_dt), words_path=args.words)
+            if distill_status != "CLEAN":
+                e_distill.append(f"[脱敏门禁] {distill_status}: {info['reason']} ({default_dt})")
+        else:
+            distill_status = "SKIPPED(无外发目录 distilled/)"
 
-    errors = e_enc + e_sym + e_ep + e_ref + e_distill
+    errors = e_enc + e_sym + e_ep + e_host + e_ref + e_distill
     report = {
         "root": str(root),
         "checked_files": enc_cnt,

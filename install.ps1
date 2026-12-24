@@ -17,6 +17,7 @@ param(
     [string[]]$Plugins = @(),
     [string[]]$Agents = @("auto"),
     [string]$HomeOverride = "",
+    [switch]$KeepSyncManaged,
     [switch]$OpenPortal,
     [switch]$Help,
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -43,6 +44,7 @@ if ($RawExtraArgs -and $RawExtraArgs.Count -gt 0) {
             "--no-elevate"  { $NoElevate = $true; $i++; continue }
             "--interactive" { $Interactive = $true; $i++; continue }
             "--open-portal" { $OpenPortal = $true; $i++; continue }
+            "--keep-sync-managed" { $KeepSyncManaged = $true; $i++; continue }
             "--mirror" {
                 if ($i + 1 -ge $RawExtraArgs.Count) { throw "参数 --mirror 缺少取值（direct|gh-proxy|ghproxy-net）" }
                 $Mirror = [string]$RawExtraArgs[$i + 1]; $i += 2; continue
@@ -84,6 +86,7 @@ if ($Help) {
   -Interactive / --interactive              进入交互挑选模式（仅 Antigravity 命中时）
   -OpenPortal / --open-portal               安装后打开离线选装插件页
   -HomeOverride / --home <路径>             覆盖默认目标用户主目录
+  -KeepSyncManaged / --keep-sync-managed    保留外部 sync.py 托管块不覆盖（默认扫出所有旧规则并完全覆盖）
   -Elevate / --elevate                      显式请求管理员提权安装（默认当前用户态安装）
   -NoElevate / --no-elevate                 显式禁用提权，保持当前用户态安装（兼容旧参数）
 "@
@@ -148,7 +151,17 @@ $Script:Logs = New-Object System.Collections.Generic.List[string]
 $Script:HadFailure = $false
 $Script:TxActions = New-Object System.Collections.Generic.List[hashtable]
 $Script:CoreCommitted = $false
-$ManagedMarkerRegex = "CORE-RULES-SYNC-BEGIN|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护"
+$ManagedMarkerRegex = "CORE-RULES-SYNC-BEGIN|BEGIN:\s*engineering-habits|BEGIN:\s*ai-habits|AI-HABITS(?:-RULES)?-BEGIN|rules-sync-begin|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护"
+$LegacyBlockPatterns = @(
+    '(?is)<!--\s*CORE-RULES-SYNC-BEGIN[^>]*-->[\s\S]*?<!--\s*CORE-RULES-SYNC-END[^>]*-->\n?',
+    '(?is)<!--\s*BEGIN:\s*engineering-habits(?:-core)?[^>]*-->[\s\S]*?<!--\s*END:\s*engineering-habits(?:-core)?[^>]*-->\n?',
+    '(?is)<!--\s*BEGIN:\s*ai-habits[^>]*-->[\s\S]*?<!--\s*END:\s*ai-habits[^>]*-->\n?',
+    '(?is)<!--\s*AI-HABITS(?:-RULES)?-BEGIN[^>]*-->[\s\S]*?<!--\s*AI-HABITS(?:-RULES)?-END[^>]*-->\n?',
+    '(?is)<!--\s*rules-sync-begin[^>]*-->[\s\S]*?<!--\s*rules-sync-end[^>]*-->\n?'
+)
+$LegacyOpenTagRegex = '(?i)<!--\s*(?:CORE-RULES-SYNC-BEGIN|BEGIN:\s*engineering-habits(?:-core)?|BEGIN:\s*ai-habits|AI-HABITS(?:-RULES)?-BEGIN|rules-sync-begin)[^>]*-->'
+$LegacyHeaderLineRegex = '(?im)^(?:<!--\s*(?:managed-by-sync|本文件由\s*sync\.py\s*自动生成|由\s*sync\.py\s*(?:生成|维护))[^>]*-->|#\s*本文件由\s*sync\.py\s*自动生成.*)\s*\n?'
+$LegacyFileNameRegex = '(?i)^(?:00-machine-rules|00-core-rules|00-ai-habits|00-habits|ai-habits.*|engineering-habits.*|core-rules.*|rules-sync.*)\.(?:md|mdc)$'
 
 function Write-Log {
     param([string]$Message)
@@ -348,6 +361,92 @@ function Copy-DirClean {
     }
 }
 
+function Strip-LegacyRuleBlocks {
+    param([string]$Text, [string]$PathLabel = "")
+    $norm = $Text -replace "`r`n", "`n"
+    $removed = 0
+    foreach ($pat in $LegacyBlockPatterns) {
+        $matches = [regex]::Matches($norm, $pat)
+        if ($matches.Count -gt 0) {
+            $removed += $matches.Count
+            $norm = [regex]::Replace($norm, $pat, "")
+        }
+    }
+    if ($norm -match $LegacyOpenTagRegex) {
+        throw "目标文件存在未闭合的旧规则开始标记，拒绝盲删个人内容: $PathLabel"
+    }
+    $hMatches = [regex]::Matches($norm, $LegacyHeaderLineRegex)
+    if ($hMatches.Count -gt 0) {
+        $removed += $hMatches.Count
+        $norm = [regex]::Replace($norm, $LegacyHeaderLineRegex, "")
+    }
+    # 若仅剩 sync.py 指针外壳行（例如 "生成时间：" / "入口路由：" / "症状索引："），一并视作旧规则残壳剥离
+    $lines = $norm -split "`n"
+    $keptLines = New-Object System.Collections.Generic.List[string]
+    foreach ($ln in $lines) {
+        if ($ln -match '^(?:生成时间|入口路由|症状索引|规则总入口)[：:]') {
+            $removed++
+            continue
+        }
+        $keptLines.Add($ln) | Out-Null
+    }
+    $cleaned = ($keptLines -join "`n") -replace "`n{3,}", "`n`n"
+    return [PSCustomObject]@{ Text = $cleaned.Trim(); Removed = $removed }
+}
+
+function Find-LegacySiblingFiles {
+    param([string]$RulePath)
+    $dir = Split-Path -Parent $RulePath
+    if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { return @() }
+    $curFull = [System.IO.Path]::GetFullPath($RulePath)
+    $hits = @()
+    foreach ($f in (Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue)) {
+        if ($f.Extension -notin @(".md", ".mdc")) { continue }
+        $full = [System.IO.Path]::GetFullPath($f.FullName)
+        if ($full -ieq $curFull) { continue }
+        $byName = $f.Name -match $LegacyFileNameRegex
+        $byMarker = $false
+        if (-not $byName) {
+            try {
+                $txt = Read-Utf8Safe -Path $f.FullName
+                if ($txt -match $ManagedMarkerRegex) { $byMarker = $true }
+            } catch {}
+        }
+        if ($byName -or $byMarker) {
+            $hits += [PSCustomObject]@{ Path = $f.FullName; ByName = $byName; ByMarker = $byMarker }
+        }
+    }
+    return $hits
+}
+
+function Clear-LegacyFile {
+    param([string]$Path, [switch]$MoveIfEmptyOnly, [switch]$StrictNameIsLegacy)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return "NONE" }
+    $existing = Read-Utf8Safe -Path $Path
+    $hasMarker = $existing -match $ManagedMarkerRegex
+    if (-not $hasMarker -and -not $StrictNameIsLegacy) { return "NONE" }
+    if ($KeepSyncManaged -and $hasMarker) { return "SKIPPED_SYNC" }
+
+    $stripped = Strip-LegacyRuleBlocks -Text $existing -PathLabel $Path
+    if ($stripped.Removed -eq 0 -and -not $StrictNameIsLegacy) { return "NONE" }
+
+    $legacyDir = Join-Path $BackupRoot "legacy-rules"
+    [System.IO.Directory]::CreateDirectory($legacyDir) | Out-Null
+    $safeName = ($Path -replace '[:\\/]+', '_').Trim('_')
+    $bakPath = Join-Path $legacyDir $safeName
+    [System.IO.File]::Copy($Path, $bakPath, $true)
+
+    $shouldRemoveFile = $MoveIfEmptyOnly -and ($stripped.Text.Length -eq 0 -or ($StrictNameIsLegacy -and -not $hasMarker))
+    if ($shouldRemoveFile) {
+        Remove-TreeNoFollow -Path $Path
+        Add-TxAction -Kind "restore_file" -Dst $Path -Bak $bakPath
+        return "MOVED_LEGACY"
+    }
+    Write-Utf8NoBomLf -Path $Path -Text $(if ($stripped.Text.Length -gt 0) { $stripped.Text + "`n" } else { "" })
+    Add-TxAction -Kind "restore_file" -Dst $Path -Bak $bakPath
+    return "CLEANED_LEGACY"
+}
+
 function Upsert-RuleMarkerBlock {
     param([string]$TargetPath, [string]$CoreText)
     $beginTag = "<!-- BEGIN: engineering-habits-core -->"
@@ -356,23 +455,16 @@ function Upsert-RuleMarkerBlock {
 
     if (Test-Path -LiteralPath $TargetPath) {
         $existing = Read-Utf8Safe -Path $TargetPath
-        if ($existing -match $ManagedMarkerRegex) {
+        if ($KeepSyncManaged -and ($existing -match $ManagedMarkerRegex)) {
             return "SKIPPED_SYNC"
         }
         $bakPath = Backup-IfExists -Path $TargetPath
-        $norm = $existing -replace "`r`n", "`n"
-        $pattern = [regex]::Escape($beginTag) + "[\s\S]*?" + [regex]::Escape($endTag) + "\n?"
-        if ($norm -match $pattern) {
-            $updated = [regex]::Replace($norm, $pattern, [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $block })
-        } elseif ($norm -match [regex]::Escape($beginTag)) {
-            throw "目标文件存在未闭合的 BEGIN: engineering-habits-core 标记，拒绝追加重复受控块: $TargetPath"
-        } else {
-            $sep = if ($norm.Trim().Length -gt 0) { $norm.TrimEnd() + "`n`n" } else { "" }
-            $updated = $sep + $block
-        }
+        $stripped = Strip-LegacyRuleBlocks -Text $existing -PathLabel $TargetPath
+        $sep = if ($stripped.Text.Length -gt 0) { $stripped.Text + "`n`n" } else { "" }
+        $updated = $sep + $block
         Write-Utf8NoBomLf -Path $TargetPath -Text $updated
         Add-TxAction -Kind "restore_file" -Dst $TargetPath -Bak $bakPath
-        return "UPDATED"
+        return $(if ($stripped.Removed -gt 0) { "REPLACED_LEGACY($($stripped.Removed))" } else { "APPENDED" })
     } else {
         Write-Utf8NoBomLf -Path $TargetPath -Text $block
         Add-TxAction -Kind "remove_new" -Dst $TargetPath
@@ -515,6 +607,17 @@ try {
         Write-Log ("[预览] 将同步通用技能目录: {0}" -f $CommonSkillsDir)
         foreach ($a in $TargetAgents) {
             Write-Log ("[预览] {0} -> 规则: {1} | 技能: {2}" -f $a.Id, $a.RulePath, $a.SkillDir)
+            if (Test-Path -LiteralPath $a.RulePath -PathType Leaf) {
+                $oldTxt = Read-Utf8Safe -Path $a.RulePath
+                if ($oldTxt -match $ManagedMarkerRegex) {
+                    $actLbl = if ($KeepSyncManaged) { "跳过（-KeepSyncManaged）" } elseif ($a.Id -eq "antigravity" -and $ShouldInstallAntigravityPlugin) { "拟剥离旧规则避免与插件双重注入" } else { "拟剥离所有旧规则块并覆盖写入唯一新块" }
+                    Write-Log ("[预览·旧规则] {0}: {1}" -f $actLbl, $a.RulePath)
+                }
+            }
+            foreach ($leg in (Find-LegacySiblingFiles -RulePath $a.RulePath)) {
+                $why = if ($leg.ByName -and $leg.ByMarker) { "旧文件名+旧标记" } elseif ($leg.ByMarker) { "旧规则标记" } else { "旧规则文件名" }
+                Write-Log ("[预览·拟清理旧规则文件] ({0}) {1}" -f $why, $leg.Path)
+            }
         }
         if ($ShouldInstallAntigravityPlugin) {
             Write-Log ("[预览] 将部署 Antigravity 本体插件: {0}" -f (Join-Path $TargetHome ".gemini\config\plugins\engineering-habits-kit"))
@@ -593,18 +696,44 @@ try {
         Write-Log "[已跳过] 未命中 Antigravity，跳过部署 .gemini\config\plugins\engineering-habits-kit"
     }
 
-    # 5. 落实目标 Agent 常驻规则（检测到受控托管标记则跳过）
+    # 5. 清理同目录旧规则并落实目标 Agent 常驻规则（默认扫出所有旧规则并完全覆盖，消除双份冲突）
     foreach ($a in $TargetAgents) {
-        if ($a.Id -eq "antigravity" -and $ShouldInstallAntigravityPlugin -and -not (Test-Path -LiteralPath $a.RulePath)) {
-            Write-Log ("[已跳过] Antigravity 全局 GEMINI.md（已由本体插件 rules/AGENTS.md 注入常驻底线，避免双重占用上下文）: {0}" -f $a.RulePath)
+        # 5.1 先清理同目录下已知旧规则文件或含旧托管标记的并行规则文件
+        foreach ($leg in (Find-LegacySiblingFiles -RulePath $a.RulePath)) {
+            $cst = Clear-LegacyFile -Path $leg.Path -MoveIfEmptyOnly -StrictNameIsLegacy:([bool]$leg.ByName)
+            if ($cst -eq "MOVED_LEGACY") {
+                Write-Log ("[已清理] {0} 旧规则文件（已备份并移出加载目录）: {1}" -f $a.Name, $leg.Path)
+            } elseif ($cst -eq "CLEANED_LEGACY") {
+                Write-Log ("[已清理] {0} 旧规则区块（已保留个人正文）: {1}" -f $a.Name, $leg.Path)
+            } elseif ($cst -eq "SKIPPED_SYNC") {
+                Write-Log ("[已跳过] {0} 旧规则文件（-KeepSyncManaged）: {1}" -f $a.Name, $leg.Path)
+            }
+        }
+
+        # 5.2 Antigravity 已通过本体插件 rules/AGENTS.md 注入常驻底线；若全局 GEMINI.md 存在旧规则，必须剥离避免双份并存
+        if ($a.Id -eq "antigravity" -and $ShouldInstallAntigravityPlugin) {
+            if (-not (Test-Path -LiteralPath $a.RulePath)) {
+                Write-Log ("[已跳过] Antigravity 全局 GEMINI.md（已由本体插件 rules/AGENTS.md 注入常驻底线，避免双重占用上下文）: {0}" -f $a.RulePath)
+            } else {
+                $gst = Clear-LegacyFile -Path $a.RulePath -MoveIfEmptyOnly
+                if ($gst -eq "MOVED_LEGACY") {
+                    Write-Log ("[已清理] Antigravity 全局旧 GEMINI.md（已备份并移出，统一改用插件 rules/AGENTS.md）: {0}" -f $a.RulePath)
+                } elseif ($gst -eq "CLEANED_LEGACY") {
+                    Write-Log ("[已清理] Antigravity 全局 GEMINI.md 旧规则区块（已保留个人内容，避免与插件双重注入）: {0}" -f $a.RulePath)
+                } elseif ($gst -eq "SKIPPED_SYNC") {
+                    Write-Log ("[已跳过] Antigravity 全局 GEMINI.md（-KeepSyncManaged）: {0}" -f $a.RulePath)
+                } else {
+                    Write-Log ("[已跳过] Antigravity 全局 GEMINI.md（未含旧规则标记，保持个人文件不动）: {0}" -f $a.RulePath)
+                }
+            }
             continue
         }
         if ($a.RuleKind -eq "standalone") {
             $bakPath = ""
             if (Test-Path -LiteralPath $a.RulePath) {
                 $oldTxt = Read-Utf8Safe -Path $a.RulePath
-                if ($oldTxt -match $ManagedMarkerRegex) {
-                    Write-Log ("[已跳过] {0} 硬规则（检测到外部同步托管标记）: {1}" -f $a.Name, $a.RulePath)
+                if ($KeepSyncManaged -and ($oldTxt -match $ManagedMarkerRegex)) {
+                    Write-Log ("[已跳过] {0} 硬规则（-KeepSyncManaged）: {1}" -f $a.Name, $a.RulePath)
                     continue
                 }
                 $bakPath = Backup-IfExists -Path $a.RulePath
@@ -613,11 +742,11 @@ try {
             if ($bakPath) { Add-TxAction -Kind "restore_file" -Dst $a.RulePath -Bak $bakPath } else { Add-TxAction -Kind "remove_new" -Dst $a.RulePath }
             $ok = Test-Path -LiteralPath $a.RulePath
             if (-not $ok) { $Script:HadFailure = $true }
-            Write-Log ("[{0}] {1} 独立硬规则: {2}" -f ($(if ($ok) { "已确认" } else { "已失败" }), $a.Name, $a.RulePath))
+            Write-Log ("[{0}] {1} 独立硬规则（完全覆盖）: {2}" -f ($(if ($ok) { "已确认" } else { "已失败" }), $a.Name, $a.RulePath))
         } else {
             $st = Upsert-RuleMarkerBlock -TargetPath $a.RulePath -CoreText $CoreRuleText
             if ($st -eq "SKIPPED_SYNC") {
-                Write-Log ("[已跳过] {0} 硬规则（检测到外部同步托管标记）: {1}" -f $a.Name, $a.RulePath)
+                Write-Log ("[已跳过] {0} 硬规则（-KeepSyncManaged）: {1}" -f $a.Name, $a.RulePath)
             } else {
                 $readBack = Read-Utf8Safe -Path $a.RulePath
                 $ok = $readBack -match "BEGIN: engineering-habits-core"

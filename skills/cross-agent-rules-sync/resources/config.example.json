@@ -18,6 +18,7 @@
     "managed-by-sync"
   ],
   "envtools_exclude_prefixes": ["00-", "topic."],
+  "distill_target": "",
   "audit_extra_sources": [],
   "audit_ignore_prefixes": [],
   "budgets": {

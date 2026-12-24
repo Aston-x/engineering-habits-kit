@@ -424,7 +424,7 @@ async function handleRequest(msg) {
           },
           serverInfo: {
             name: 'engineering-habits-panel',
-            version: String(getCatalog().version || '2.0.2'),
+            version: String(getCatalog().version || '2.1.0'),
           },
         },
       };

@@ -475,7 +475,7 @@ async function init() {
 
   if (isEmbedded) {
     try {
-      app = new App({ name: 'engineering-habits-plugins', version: '2.0.2' }, {});
+      app = new App({ name: 'engineering-habits-plugins', version: '2.1.0' }, {});
       app.ontoolresult = (result) => {
         if (result?.structuredContent) applyServerPayload(result.structuredContent);
       };

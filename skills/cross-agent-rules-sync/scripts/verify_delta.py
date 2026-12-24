@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""独立增量校验器（verify_delta.py · v2.0.2）。
+"""独立增量校验器（verify_delta.py · v2.1.0）。
 
 定位：
   - 可被主力宿主 Stop 薄 Hook 或 Git pre-commit 调用；绝不自动删改用户文件。
@@ -234,7 +234,7 @@ def _update_breaker(state_file: Path, blocked: bool, max_blocks: int, issues=Non
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.0.2 增量变更校验器（三次熔断停止转人工）")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.0 增量变更校验器（三次熔断停止转人工）")
     parser.add_argument("--root", default=".", help="仓库根目录")
     parser.add_argument("--staged", action="store_true", help="仅校验 Git 暂存区变更")
     parser.add_argument("--files", nargs="*", default=None, help="显式指定待检查文件列表")

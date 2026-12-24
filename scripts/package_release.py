@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """package_release.py —— 单一源校验、全量版本一致性检查、脱敏门禁与可复现打包。
 
-设计原则（v2.0.2）：
+设计原则（v2.1.0）：
   - 彻底单一源：不再往仓库内 antigravity-plugin/engineering-habits-kit/ 写入重复副本；
     打包 engineering-habits-kit-plugin.zip 时直接从骨架目录与仓库根目录唯一源流式组装。
   - 可复现打包：统一固定 zip 条目时间戳与规范路径顺序。

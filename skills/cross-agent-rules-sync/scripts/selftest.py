@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""engineering-habits-kit v2.0.2 全量自动化回归测试（纯 stdlib，临时目录自回收净增量为 0）。"""
+"""engineering-habits-kit v2.1.0 全量自动化回归测试（纯 stdlib，临时目录自回收净增量为 0）。"""
 
 import atexit
 import json
@@ -99,14 +99,28 @@ def test_distill_fail_closed():
     assert distill_check._is_scannable_name("server.key") and distill_check._is_scannable_name("id_rsa")
 
     # 5. 自扫纯通用骨架文件与目录必须 CLEAN（排除本机私有 config.json / summaries / 生成物）
-    for rel in ("README.md", "core_rules_snippet.md", "SYMPTOM-INDEX.md", "preferences.example.md", "HANDOFF.template.md", "rules", "evals", "archive"):
+    for rel in ("README.md", "core_rules_snippet.md", "SYMPTOM-INDEX.md", "preferences.example.md", "HANDOFF.template.md", "rules/topic.example.md", "evals", "archive"):
         target = ROOT / rel
         if target.exists():
             st, info = distill_check.scan_target(str(target))
             assert st == "CLEAN", (rel, info)
     st, info = distill_check.scan_target(str(SCRIPTS))
     assert st == "CLEAN", ("scripts", info)
-    print("[PASS] distill_check fail-closed 三态/边界/注释/README/zip/自扫 全部通过")
+
+    # 6. 外发产物目录回归夹具与 health_check --distill 路线 A 联动
+    out_clean = _mk_temp("ah2_distill_clean_")
+    (out_clean / "guide.md").write_text("# 通用规则骨架\n\n- 路径占位：<规则根目录>\n", encoding="utf-8")
+    assert distill_check.scan_target(str(out_clean))[0] == "CLEAN"
+    out_dirty = _mk_temp("ah2_distill_dirty_")
+    (out_dirty / "guide.md").write_text("root=" + "D:" + chr(92) + "private" + chr(92) + "secret\n", encoding="utf-8")
+    assert distill_check.scan_target(str(out_dirty))[0] == "FINDINGS"
+    r_hc_ok = subprocess.run([sys.executable, str(SCRIPTS / "health_check.py"), "--root", str(out_clean), "--distill", "--distill-target", str(out_clean)], capture_output=True, text=True, encoding="utf-8")
+    assert "脱敏: CLEAN" in r_hc_ok.stdout, r_hc_ok.stdout
+    r_hc_dirty = subprocess.run([sys.executable, str(SCRIPTS / "health_check.py"), "--root", str(ROOT), "--distill", "--distill-target", str(out_dirty)], capture_output=True, text=True, encoding="utf-8")
+    assert r_hc_dirty.returncode == 1 and "FINDINGS" in r_hc_dirty.stdout, r_hc_dirty.stdout
+    r_hc_miss = subprocess.run([sys.executable, str(SCRIPTS / "health_check.py"), "--root", str(ROOT), "--distill", "--distill-target", str(ROOT / "_missing_distilled_")], capture_output=True, text=True, encoding="utf-8")
+    assert r_hc_miss.returncode == 1 and "INCOMPLETE" in r_hc_miss.stdout, r_hc_miss.stdout
+    print("[PASS] distill_check fail-closed 三态/边界/注释/README/zip/通用骨架/外发夹具/health联动 全部通过")
 
 
 def test_audit_refs():
@@ -306,7 +320,41 @@ def test_command_guard():
     assert command_guard.check_command("rm --recursive some_dir", win_shell_rules=True)[0] == "force_ask"
     assert command_guard.check_command("C:" + _bs + "Python" + _bs + "python.exe -V", win_shell_rules=True)[0] == "allow"
     assert command_guard.check_command("rm -rf C:" + _bs + "Users" + _bs + "alice" + _bs + "proj" + _bs + "node_modules", win_shell_rules=True)[0] == "allow"
-    print("[PASS] command_guard 三级硬门禁/反斜杠保留/系统全子树/单文件放行/MCP 载荷拦截 通过")
+    # 加载共享回归夹具（evals/guard_fixtures.json）校验命令/嵌套 -c/路径守卫/MCP/Claude Code/stdin fail-closed
+    fix_path = ROOT / "evals" / "guard_fixtures.json"
+    if fix_path.is_file():
+        fix_data = json.loads(fix_path.read_text(encoding="utf-8"))
+        pol = fix_data.get("path_policy", {})
+        cases = fix_data.get("cases", [])
+        assert len(cases) >= 30, f"夹具条数不足: {len(cases)}"
+        for case in cases:
+            cid, kind, inp, exp = case["id"], case["kind"], case["input"], case["expect"]
+            if kind == "cmd":
+                got, _ = command_guard.check_command(inp, win_shell_rules=True)
+            elif kind == "path":
+                got, _ = command_guard.check_path(inp, policy=pol)
+            elif kind == "payload":
+                got = command_guard.evaluate_payload(inp, win_shell_rules=True, path_policy=pol)["decision"]
+            elif kind == "raw_stdin":
+                r = subprocess.run(
+                    [sys.executable, str(SCRIPTS / "command_guard.py")],
+                    input=inp, capture_output=True, text=True, encoding="utf-8", timeout=10,
+                )
+                assert r.returncode == 0, (cid, r.returncode, r.stderr)
+                got = json.loads(r.stdout)["decision"]
+            else:
+                raise AssertionError(f"未知夹具类型: {kind}")
+            assert got == exp, f"夹具失败 {cid}: got={got}, expect={exp}, input={inp!r}"
+        dis_flag = _mk_temp("ah2_guard_dis_") / "guard.disable"
+        dis_flag.write_text("1", encoding="utf-8")
+        r_dis = subprocess.run(
+            [sys.executable, str(SCRIPTS / "command_guard.py"), "--disable-flag", str(dis_flag)],
+            input="{broken", capture_output=True, text=True, encoding="utf-8", timeout=10,
+        )
+        assert r_dis.returncode == 0 and json.loads(r_dis.stdout)["decision"] == "allow", r_dis.stdout
+        print(f"[PASS] command_guard 三级硬门禁/共享夹具({len(cases)}条)/路径边界/fail-closed/紧急开关 通过")
+    else:
+        print("[PASS] command_guard 三级硬门禁/反斜杠保留/系统全子树/单文件放行/MCP 载荷拦截 通过")
 
 
 def test_livefacts_placeholders():

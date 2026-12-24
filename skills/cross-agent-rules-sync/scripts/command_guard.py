@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""跨宿主运行时命令硬门禁守卫（command_guard.py · v2.0.2）。
+"""跨宿主运行时命令与路径硬门禁守卫（command_guard.py · v2.1.0）。
 
 职责：
-  1. 同时解析内置 run_command 与 MCP 批量命令工具（mcp_agy-fast_fast_run_checks /
-     mcp_agy-fast_fast_apply_edits.verify / call_mcp_tool）。
-  2. 按复合分隔符（; | && || 换行）拆段，执行三级判定：
-     - deny（硬拒线）：根/主目录/系统目录/密钥目录递归删除、默认分支强推、整盘擦除；
-       以及可选开启的 Windows Shell 避坑拦截（powershell.exe / 裸 curl / 裸 python / 长 python -c）。
-     - force_ask（高危需授权）：非临时目录递归强删、Git 历史改写与提交推送
-       （commit/push/reset --hard/clean -f/rebase/tag -d/stash drop）、动态执行（iex/-EncodedCommand/拉脚本执行）。
-     - allow：常规安全命令及不含 .. 的临时构建目录（node_modules/dist/build/.venv/__pycache__）清理。
+  1. 同时解析内置 run_command / write_file / edit_file、Claude Code Bash/Write/Edit 与 MCP 批量工具
+     （mcp_agy-fast_fast_run_checks / mcp_agy-fast_fast_apply_edits / call_mcp_tool）。
+  2. 按复合分隔符（; | && || 换行）及 shell -c 嵌套命令拆段，执行三级判定：
+     - deny（硬拒线）：根/主目录/系统目录/密钥目录递归删除、默认分支强推、整盘擦除、
+       高危系统/密钥路径写入；以及可选开启的 Windows Shell 避坑拦截。
+     - force_ask（高危需授权）：非临时目录递归强删、Git 历史改写与提交推送、
+       动态执行（iex/-EncodedCommand/拉脚本执行）、受控目录写入（由适配器 policy 传入）。
+     - allow：常规安全命令、不含 .. 的临时构建目录清理及常规路径写入。
+  3. stdin 模式遵循 fail-closed：空输入、非法 JSON、顶层非对象或内部异常一律返回
+     {"decision": "deny", "reason": "..."}（exit 0，满足 Antigravity PreToolUse 阻断契约）。
+     --check-cmd / --check-path 单测退出码保持 allow=0 / force_ask=1 / deny=2。
 """
 
 import argparse
 import json
 import os
+import posixpath
 import re
 import sys
 
@@ -42,6 +46,25 @@ PIPE_EXEC_RE = re.compile(
 )
 PY_BASENAME_RE = re.compile(r"^python(?:\d+(?:\.\d+)?)?(?:\.exe)?$", re.IGNORECASE)
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+SENSITIVE_PATH_SEGS = {".ssh", ".gnupg", ".aws", ".kube"}
+SENSITIVE_FILENAMES = {"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "authorized_keys"}
+POSIX_SYSTEM_ROOTS = ("/etc", "/usr", "/var", "/bin", "/sbin", "/lib", "/boot", "/root")
+WIN_SYSTEM_SUBS = ("windows", "program files", "program files (x86)")
+WRITE_TOOL_NAMES = {
+    "write_file",
+    "edit_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "code_action",
+    "delete_file",
+    "move_file",
+    "Write",
+    "Edit",
+    "MultiEdit",
+}
+PATH_ARG_KEYS = ("Path", "TargetFile", "file_path", "path", "DestinationPath", "SourcePath")
+_MAX_SHELL_DEPTH = 3
 
 
 def _strip_here_strings(cmd: str) -> str:
@@ -169,7 +192,7 @@ def _is_safe_temp_target(target: str) -> bool:
     return base in SAFE_TEMP_DIRS
 
 
-def check_command(cmd: str, win_shell_rules: bool = True):
+def check_command(cmd: str, win_shell_rules: bool = True, _depth: int = 0):
     """返回 (decision, reasons)，decision 取值 'allow' | 'force_ask' | 'deny'。"""
     cs = str(cmd or "").strip()
     if not cs:
@@ -204,6 +227,33 @@ def check_command(cmd: str, win_shell_rules: bool = True):
         if base in ("rg", "rg.exe", "grep", "grep.exe", "select-string", "echo", "write-output", "rem") or head.startswith("#"):
             continue
 
+        # 0. 复合 shell -c / -Command / /c 嵌套命令递归检查
+        if _depth < _MAX_SHELL_DEPTH:
+            nested = None
+            nested_win = win_shell_rules
+            if base in ("pwsh", "pwsh.exe", "powershell", "powershell.exe"):
+                for j, rl in enumerate(rest_low):
+                    if rl in ("-c", "-command") and j + 1 < len(rest):
+                        nested = rest[j + 1] if j + 2 == len(rest) else " ".join(rest[j + 1:])
+                        break
+            elif base in ("cmd", "cmd.exe"):
+                for j, rl in enumerate(rest_low):
+                    if rl in ("/c", "/k") and j + 1 < len(rest):
+                        nested = " ".join(rest[j + 1:])
+                        break
+            elif base in ("bash", "bash.exe", "sh", "sh.exe", "zsh"):
+                for j, rl in enumerate(rest_low):
+                    if re.match(r"^-[a-z]*c$", rl) and j + 1 < len(rest):
+                        nested = rest[j + 1]
+                        nested_win = False
+                        break
+            if nested:
+                n_dec, n_reasons = check_command(nested, win_shell_rules=nested_win, _depth=_depth + 1)
+                if n_dec == "deny":
+                    deny_reasons.extend(n_reasons)
+                elif n_dec == "force_ask":
+                    ask_reasons.extend(n_reasons)
+
         # 1. 整盘擦除硬拒线
         if base in ("format", "format.com", "diskpart", "diskpart.exe") or (base in ("cipher", "cipher.exe") and any(r.startswith("/w") for r in rest_low)):
             deny_reasons.append(f"命中整盘/分区擦除硬拒线 ({base})")
@@ -221,7 +271,7 @@ def check_command(cmd: str, win_shell_rules: bool = True):
             is_rec = (
                 (base in ("rm", "rm.exe") and any(re.match(r"^-[A-Za-z]*r", r) or r == "--recursive" for r in rest_low))
                 or (base in ("remove-item", "ri") and any(r in ("-r", "-recurse") for r in rest_low))
-                or (base in ("rmdir", "rd") and "/s" in rest_low)
+                or (base in ("rmdir", "rd", "del", "erase") and "/s" in rest_low)
             )
             targets = [r for r in rest if not r.startswith("-") and not (base in ("rmdir", "rd", "del") and r.startswith("/"))]
             if is_rec:
@@ -294,13 +344,173 @@ def check_command(cmd: str, win_shell_rules: bool = True):
     return "allow", []
 
 
-def extract_commands_from_payload(payload: dict):
-    tc = (payload or {}).get("toolCall") or (payload or {}).get("tool_input") and payload
+def _norm_abs_path(target_path: str, cwd: str = "") -> str:
+    """归一化路径并尽可能解析 symlink/junction（禁止裸 startswith 边界判定）。"""
+    raw = str(target_path or "").strip().strip("\"'")
+    if not raw:
+        return ""
+    expanded = os.path.expandvars(os.path.expanduser(raw))
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(cwd, expanded) if cwd else os.path.abspath(expanded)
+    try:
+        resolved = os.path.realpath(expanded)
+    except OSError:
+        resolved = os.path.normpath(expanded)
+    return os.path.normcase(os.path.normpath(resolved))
+
+
+def _is_under_root(norm_target: str, norm_root: str) -> bool:
+    """用 os.path.commonpath 严格判定目录归属，跨盘符 ValueError 返回 False。"""
+    if not norm_target or not norm_root:
+        return False
+    try:
+        return os.path.commonpath([norm_target, norm_root]) == norm_root
+    except ValueError:
+        return False
+
+
+def _is_posix_abs(raw: str) -> bool:
+    return raw.startswith("/") and not (len(raw) >= 3 and raw[0] == "/" and raw[2] == "/")
+
+
+def _is_under_posix_root(norm_posix_target: str, posix_root: str) -> bool:
+    try:
+        return posixpath.commonpath([norm_posix_target, posix_root]) == posix_root
+    except ValueError:
+        return False
+
+
+def check_path(target_path: str, cwd: str = "", policy: dict = None):
+    """基于 commonpath 的写/编辑路径边界守卫，返回 (decision, reasons)。
+
+    policy 可选键（均由宿主薄适配器注入，保持核心脚本零本机路径）：
+      - deny_roots: list[str]  禁止写入的根目录（硬拒）
+      - ask_roots:  list[str]  须先获用户授权的根目录（force_ask）
+      - allow_roots: list[str] 可选，若非空则要求路径落在其中一个根下，否则 force_ask
+    """
+    raw = str(target_path or "").strip().strip("\"'")
+    if not raw:
+        return "allow", []
+    pol = policy if isinstance(policy, dict) else {}
+    deny_reasons = []
+    ask_reasons = []
+
+    # 1. 纯 POSIX 系统路径跨平台校验（避免在 Windows 上被误拼当前盘符）
+    posix_like = raw.replace("\\", "/")
+    if _is_posix_abs(posix_like):
+        pnorm = posixpath.normpath(posix_like)
+        for root in POSIX_SYSTEM_ROOTS:
+            if _is_under_posix_root(pnorm, root):
+                deny_reasons.append(f"禁止写入系统目录: {target_path}")
+                break
+        p_segs = [s.lower() for s in pnorm.split("/") if s]
+    else:
+        p_segs = [s.lower() for s in re.split(r"[\\/]+", raw) if s]
+
+    norm_t = _norm_abs_path(raw, cwd=cwd)
+    if norm_t:
+        t_segs = [s.lower() for s in re.split(r"[\\/]+", norm_t) if s]
+    else:
+        t_segs = p_segs
+
+    # 2. Windows 系统目录校验（兼容跨盘符，严格按 commonpath）
+    drive, _ = os.path.splitdrive(norm_t)
+    if drive:
+        for sub in WIN_SYSTEM_SUBS:
+            sys_root = os.path.normcase(os.path.normpath(os.path.join(drive + os.sep, sub)))
+            if _is_under_root(norm_t, sys_root):
+                deny_reasons.append(f"禁止写入系统目录: {target_path}")
+                break
+
+    # 3. 密钥目录段与私钥文件名硬拒（精确匹配完整段名）
+    all_segs = set(p_segs) | set(t_segs)
+    hit_sens_dir = sorted(all_segs & SENSITIVE_PATH_SEGS)
+    if hit_sens_dir:
+        deny_reasons.append(f"禁止写入密钥目录 ({hit_sens_dir[0]}): {target_path}")
+    fname = (t_segs[-1] if t_segs else (p_segs[-1] if p_segs else "")).lower()
+    if fname in SENSITIVE_FILENAMES:
+        deny_reasons.append(f"禁止写入私钥/凭据文件 ({fname}): {target_path}")
+
+    # 4. 适配器注入的 deny_roots / ask_roots / allow_roots（全部走 commonpath）
+    for dr in (pol.get("deny_roots") or []):
+        nr = _norm_abs_path(str(dr))
+        if nr and _is_under_root(norm_t, nr):
+            deny_reasons.append(f"命中受保护禁写目录 ({dr}): {target_path}")
+
+    for ar in (pol.get("ask_roots") or []):
+        nr = _norm_abs_path(str(ar))
+        if nr and _is_under_root(norm_t, nr):
+            ask_reasons.append(f"写入受控目录须先获用户授权 ({ar}): {target_path}")
+
+    allow_roots = pol.get("allow_roots") or []
+    if allow_roots and norm_t:
+        norm_allows = [_norm_abs_path(str(r)) for r in allow_roots if str(r).strip()]
+        if norm_allows and not any(_is_under_root(norm_t, nr) for nr in norm_allows):
+            ask_reasons.append(f"写入路径超出允许根目录: {target_path}")
+
+    if deny_reasons:
+        return "deny", list(dict.fromkeys(deny_reasons))
+    if ask_reasons:
+        return "force_ask", list(dict.fromkeys(ask_reasons))
+    return "allow", []
+
+
+def _parse_json_obj(val, label: str):
+    if isinstance(val, dict):
+        return val, None
+    if isinstance(val, str):
+        try:
+            parsed = json.loads(val)
+        except Exception as exc:
+            return None, f"{label} JSON 解析失败: {exc}"
+        if isinstance(parsed, dict):
+            return parsed, None
+        return None, f"{label} 非 JSON 对象"
+    return None, f"{label} 类型非法"
+
+
+def _parse_json_list(val, label: str):
+    if isinstance(val, list):
+        return val, None
+    if isinstance(val, str):
+        try:
+            parsed = json.loads(val)
+        except Exception as exc:
+            return None, f"{label} JSON 解析失败: {exc}"
+        if isinstance(parsed, list):
+            return parsed, None
+        return None, f"{label} 非 JSON 数组"
+    return None, f"{label} 类型非法"
+
+
+def _unwrap_tool_call(payload: dict):
+    """返回 (name, args, cwd, error)。"""
+    if not isinstance(payload, dict):
+        return "", {}, "", "载荷顶层非 JSON 对象"
+    raw_tc = payload.get("toolCall")
+    if raw_tc is not None and not isinstance(raw_tc, dict):
+        return "", {}, "", "toolCall 字段非 JSON 对象"
+    raw_ti = payload.get("tool_input")
+    if raw_ti is not None and not isinstance(raw_ti, dict):
+        return "", {}, "", "tool_input 字段非 JSON 对象"
+    tc = raw_tc if isinstance(raw_tc, dict) else (payload if isinstance(raw_ti, dict) else None)
     if not isinstance(tc, dict):
-        return []
+        return "", {}, "", None
     name = str(tc.get("name") or payload.get("tool_name") or "")
-    args = tc.get("args") if isinstance(tc.get("args"), dict) else (payload.get("tool_input") or {})
-    if not isinstance(args, dict):
+    raw_args = tc.get("args") if "args" in tc else payload.get("tool_input")
+    if raw_args is None:
+        args = {}
+    elif isinstance(raw_args, dict):
+        args = raw_args
+    else:
+        return name, {}, "", "工具参数非 JSON 对象"
+    cwd = str(payload.get("cwd") or args.get("cwd") or "")
+    return name, args, cwd, None
+
+
+def extract_commands_from_payload(payload: dict):
+    name, args, _, err = _unwrap_tool_call(payload)
+    if err or not name:
         return []
 
     if name in ("run_command", "Bash"):
@@ -308,25 +518,98 @@ def extract_commands_from_payload(payload: dict):
         return [cmd] if isinstance(cmd, str) and cmd.strip() else []
 
     if name == "mcp_agy-fast_fast_run_checks" or (name == "call_mcp_tool" and args.get("ToolName") == "run_checks"):
-        t_args = args.get("ToolArguments") if name == "call_mcp_tool" and isinstance(args.get("ToolArguments"), dict) else args
+        t_args = args.get("ToolArguments") if name == "call_mcp_tool" else args
+        if isinstance(t_args, str):
+            t_args, _ = _parse_json_obj(t_args, "ToolArguments")
+        if not isinstance(t_args, dict):
+            return []
+        raw_cmds = t_args.get("commands")
+        if isinstance(raw_cmds, str):
+            raw_cmds, _ = _parse_json_list(raw_cmds, "commands")
         cmds = []
-        for item in (t_args.get("commands") or []):
+        for item in (raw_cmds or []):
             if isinstance(item, dict) and isinstance(item.get("command"), str):
                 cmds.append(item["command"])
         return cmds
 
     if name == "mcp_agy-fast_fast_apply_edits" or (name == "call_mcp_tool" and args.get("ToolName") == "apply_edits"):
-        t_args = args.get("ToolArguments") if name == "call_mcp_tool" and isinstance(args.get("ToolArguments"), dict) else args
+        t_args = args.get("ToolArguments") if name == "call_mcp_tool" else args
+        if isinstance(t_args, str):
+            t_args, _ = _parse_json_obj(t_args, "ToolArguments")
+        if not isinstance(t_args, dict):
+            return []
         v = t_args.get("verify")
         return [v] if isinstance(v, str) and v.strip() else []
 
     return []
 
 
-def evaluate_payload(payload: dict, win_shell_rules: bool = True, ask_mode: str = "force_ask"):
+def extract_write_paths_from_payload(payload: dict):
+    """提取写/编辑文件工具的目标路径列表，返回 (list[(path, cwd)], parse_error)。"""
+    name, args, cwd, err = _unwrap_tool_call(payload)
+    if err:
+        return [], err
+    if not name:
+        return [], None
+
+    if name in WRITE_TOOL_NAMES:
+        out = []
+        for key in PATH_ARG_KEYS:
+            val = args.get(key)
+            if isinstance(val, str) and val.strip():
+                out.append((val.strip(), cwd))
+        return out, None
+
+    if name == "mcp_agy-fast_fast_apply_edits" or (name == "call_mcp_tool" and args.get("ToolName") == "apply_edits"):
+        t_args = args.get("ToolArguments") if name == "call_mcp_tool" else args
+        if t_args is None:
+            return [], "apply_edits 缺少 ToolArguments"
+        t_args, perr = _parse_json_obj(t_args, "ToolArguments")
+        if perr:
+            return [], perr
+        eff_cwd = str(t_args.get("cwd") or cwd or "")
+        raw_edits = t_args.get("edits")
+        if raw_edits is None:
+            return [], None
+        edits, eerr = _parse_json_list(raw_edits, "edits")
+        if eerr:
+            return [], eerr
+        out = []
+        for item in edits:
+            if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].strip():
+                out.append((item["path"].strip(), eff_cwd))
+        return out, None
+
+    return [], None
+
+
+def evaluate_payload(payload: dict, win_shell_rules: bool = True, ask_mode: str = "force_ask", path_policy: dict = None):
+    name, args, _, err = _unwrap_tool_call(payload)
+    if err:
+        return {"decision": "deny", "reason": f"[command-guard] 载荷异常 ({err})，按 fail-closed 拦截"}
+
+    # call_mcp_tool 懒加载时提前校验 ToolArguments 结构（仅针对命令/编辑工具）
+    if name == "call_mcp_tool" and args.get("ToolName") in ("run_checks", "apply_edits"):
+        t_args, perr = _parse_json_obj(args.get("ToolArguments"), "ToolArguments")
+        if perr:
+            return {"decision": "deny", "reason": f"[command-guard] {perr}，按 fail-closed 拦截"}
+        if args.get("ToolName") == "run_checks" and t_args.get("commands") is not None:
+            _, cerr = _parse_json_list(t_args.get("commands"), "commands")
+            if cerr:
+                return {"decision": "deny", "reason": f"[command-guard] {cerr}，按 fail-closed 拦截"}
+    elif name == "mcp_agy-fast_fast_run_checks" and args.get("commands") is not None:
+        _, cerr = _parse_json_list(args.get("commands"), "commands")
+        if cerr:
+            return {"decision": "deny", "reason": f"[command-guard] {cerr}，按 fail-closed 拦截"}
+
     cmds = extract_commands_from_payload(payload)
-    if not cmds:
+    wpaths, werr = extract_write_paths_from_payload(payload)
+    if werr:
+        return {"decision": "deny", "reason": f"[command-guard] {werr}，按 fail-closed 拦截"}
+
+    if not cmds and not wpaths:
         return {"decision": "allow"}
+
     all_deny, all_ask = [], []
     for c in cmds:
         dec, reasons = check_command(c, win_shell_rules=win_shell_rules)
@@ -334,6 +617,13 @@ def evaluate_payload(payload: dict, win_shell_rules: bool = True, ask_mode: str 
             all_deny.extend(reasons)
         elif dec == "force_ask":
             all_ask.extend(reasons)
+    for wp, wcwd in wpaths:
+        dec, reasons = check_path(wp, cwd=wcwd, policy=path_policy)
+        if dec == "deny":
+            all_deny.extend(reasons)
+        elif dec == "force_ask":
+            all_ask.extend(reasons)
+
     if all_deny:
         uniq = list(dict.fromkeys(all_deny))
         return {"decision": "deny", "reason": "[command-guard] " + "；".join(uniq)}
@@ -344,11 +634,18 @@ def evaluate_payload(payload: dict, win_shell_rules: bool = True, ask_mode: str 
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.0.2 命令硬门禁守卫")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.0 命令与路径硬门禁守卫")
     parser.add_argument("--no-win-shell", action="store_true", help="关闭 Windows PowerShell 专有别名/全路径拦截")
-    parser.add_argument("--ask-mode", choices=("force_ask", "ask", "deny"), default="force_ask", help="需授权命令的返回决策")
+    parser.add_argument("--ask-mode", choices=("force_ask", "ask", "deny"), default="force_ask", help="需授权操作返回决策")
     parser.add_argument("--check-cmd", default="", help="命令行直接单测一条命令字符串")
+    parser.add_argument("--check-path", default="", help="命令行直接单测一条写/编辑路径")
+    parser.add_argument("--cwd", default="", help="路径单测或相对路径解析基准目录")
+    parser.add_argument("--disable-flag", default="", help="紧急开关文件路径（存在即直接放行）")
     args = parser.parse_args()
+
+    if args.disable_flag and os.path.exists(args.disable_flag):
+        sys.stdout.write(json.dumps({"decision": "allow"}))
+        return 0
 
     win_rules = (os.name == "nt") and (not args.no_win_shell)
     if args.check_cmd:
@@ -356,15 +653,20 @@ def main():
         print(json.dumps({"decision": dec, "reasons": reasons}, ensure_ascii=False))
         return 0 if dec == "allow" else (2 if dec == "deny" else 1)
 
-    raw = sys.stdin.read() if not sys.stdin.isatty() else ""
-    if not raw.strip():
-        sys.stdout.write(json.dumps({"decision": "allow"}))
-        return 0
+    if args.check_path:
+        dec, reasons = check_path(args.check_path, cwd=args.cwd)
+        print(json.dumps({"decision": dec, "reasons": reasons}, ensure_ascii=False))
+        return 0 if dec == "allow" else (2 if dec == "deny" else 1)
+
     try:
-        payload = json.loads(raw)
-        out = evaluate_payload(payload, win_shell_rules=win_rules, ask_mode=args.ask_mode)
-    except Exception:
-        out = {"decision": "allow"}
+        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+        if not raw.strip():
+            out = {"decision": "deny", "reason": "[command-guard] stdin 为空，按 fail-closed 拦截"}
+        else:
+            payload = json.loads(raw)
+            out = evaluate_payload(payload, win_shell_rules=win_rules, ask_mode=args.ask_mode)
+    except Exception as exc:
+        out = {"decision": "deny", "reason": f"[command-guard] 守卫异常 ({type(exc).__name__}: {exc})，按 fail-closed 拦截"}
     sys.stdout.write(json.dumps(out, ensure_ascii=False))
     return 0
 
