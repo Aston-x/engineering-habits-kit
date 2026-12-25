@@ -571,7 +571,7 @@ def cmd_restore(root, cfg):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.0 单一源同步器")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.1 单一源同步器")
     parser.add_argument("--root", default=DEFAULT_ROOT, help="规则根目录")
     parser.add_argument("--check", action="store_true", help="只读检查同步与路由状态")
     parser.add_argument("--audit", action="store_true", help="运行引用审计")

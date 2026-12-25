@@ -1,5 +1,5 @@
 {
-  "_comment": "engineering-habits-kit command_guard 共享回归夹具（39 条，纯脱敏路径，覆盖命令/嵌套 -c/MCP/Claude Code/路径边界/异常 fail-closed）",
+  "_comment": "engineering-habits-kit v2.1.1 command_guard 共享回归夹具（43 条，纯脱敏路径，覆盖命令/嵌套 -c/MCP/Claude Code/路径边界/长路径 \\\\?\\/NTFS ::$DATA/异常 fail-closed）",
   "path_policy": {
     "deny_roots": [],
     "ask_roots": [
@@ -202,7 +202,12 @@
           "name": "mcp_agy-fast_fast_apply_edits",
           "args": {
             "cwd": "D:\\path\\project",
-            "edits": [{"path": "C:\\Users\\<用户名>\\Desktop\\x.py", "create": "1"}],
+            "edits": [
+              {
+                "path": "C:\\Users\\<用户名>\\Desktop\\x.py",
+                "create": "1"
+              }
+            ],
             "verify": "git status --short"
           }
         }
@@ -260,7 +265,12 @@
           "name": "mcp_agy-fast_fast_apply_edits",
           "args": {
             "cwd": "D:\\path\\project",
-            "edits": [{"path": "D:\\path\\project\\ok.py", "create": "1"}],
+            "edits": [
+              {
+                "path": "D:\\path\\project\\ok.py",
+                "create": "1"
+              }
+            ],
             "verify": "python bad.py"
           }
         }
@@ -279,6 +289,35 @@
           }
         }
       },
+      "expect": "deny"
+    },
+    {
+      "id": "path_win_long_prefix_sys_deny",
+      "kind": "path",
+      "input": "\\\\?\\C:\\Windows\\System32\\evil.dll",
+      "expect": "deny"
+    },
+    {
+      "id": "path_ntfs_ads_ssh_key_deny",
+      "kind": "path",
+      "input": "C:\\Users\\<用户名>\\.ssh\\id_ed25519::$DATA",
+      "expect": "deny"
+    },
+    {
+      "id": "path_win_raw_device_deny",
+      "kind": "path",
+      "input": "\\\\.\\PhysicalDrive0",
+      "expect": "deny"
+    },
+    {
+      "id": "path_long_prefix_deny_root",
+      "kind": "path",
+      "policy": {
+        "deny_roots": [
+          "D:\\path\\protected_ctrl"
+        ]
+      },
+      "input": "\\\\?\\d:\\path\\protected_ctrl\\guard.disable",
       "expect": "deny"
     }
   ]

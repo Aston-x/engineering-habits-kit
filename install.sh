@@ -150,9 +150,9 @@ done
 PY_LABEL="${PY_BIN:+$(basename "$PY_BIN")}"
 PY_LABEL="${PY_LABEL:-python3}"
 
-APP_VER="2.1.0"
+APP_VER="2.1.1"
 if [ -n "$PY_BIN" ]; then
-  APP_VER="$("$PY_BIN" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("version", "2.1.0"))' "$CATALOG_FILE" 2>/dev/null || echo "2.1.0")"
+  APP_VER="$("$PY_BIN" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("version", "2.1.1"))' "$CATALOG_FILE" 2>/dev/null || echo "2.1.1")"
 fi
 
 MIRROR_PREFIX=""

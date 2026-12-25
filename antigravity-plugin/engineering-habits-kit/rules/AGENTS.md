@@ -1,4 +1,4 @@
-# 核心工程工作纪律（v2.1.0 常驻底线）
+# 核心工程工作纪律（v2.1.1 常驻底线）
 
 本规则由 `engineering-habits-kit` 插件注入，用于约束每轮开发与排查底线；个人偏好可另置 `preferences.md`，规则体系骨干与专项细则封装在附带的 4 个基础技能中。
 
@@ -17,7 +17,7 @@
 
 ## 内置技能与面板路由
 
-- `cross-agent-rules-sync`：v2.1.0 规则骨干（35/10/80 行预算、单一标记同步与 `adopt_markers` 接管、`--canary`、备份轮转、路线 A 脱敏门禁、`command_guard.py` 命令与路径硬门禁守卫、增量熔断锁存与自检）。
+- `cross-agent-rules-sync`：v2.1.1 规则骨干（35/10/80 行预算、单一标记同步与 `adopt_markers` 接管、`--canary`、备份轮转、路线 A 脱敏门禁、`command_guard.py` 命令与路径硬门禁守卫、增量熔断锁存与自检）。
 - `runtime-evidence-debugging`：服务异常、网络四态排查、三源判活、SPA 抓取区分与对照组核验。
 - `windows-agent-pitfalls`：Windows 脚本编码、别名/管道、提权/隐藏桌面、Junction/venv 与 SQLite WAL。
 - `safe-engineering-verification`：真实退出码校验、测试隔离、白名单边界、清理三层校验与多代理单一写者。

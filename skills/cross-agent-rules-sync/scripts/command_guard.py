@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""跨宿主运行时命令与路径硬门禁守卫（command_guard.py · v2.1.0）。
+"""跨宿主运行时命令与路径硬门禁守卫（command_guard.py · v2.1.1）。
 
 职责：
   1. 同时解析内置 run_command / write_file / edit_file、Claude Code Bash/Write/Edit 与 MCP 批量工具
@@ -63,6 +63,10 @@ WRITE_TOOL_NAMES = {
     "Edit",
     "MultiEdit",
 }
+WIN_DEV_UNC_RE = re.compile(r"^(?:\\\\[?.]\\|//[?.]/)UNC[\\/](.+)$", re.IGNORECASE)
+WIN_DEV_DRIVE_RE = re.compile(r"^(?:\\\\[?.]\\|//[?.]/)([A-Za-z]:(?:[\\/].*)?)$")
+WIN_DEV_RAW_RE = re.compile(r"^(?:\\\\[?.]\\|//[?.]/)")
+_SELF_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 PATH_ARG_KEYS = ("Path", "TargetFile", "file_path", "path", "DestinationPath", "SourcePath")
 _MAX_SHELL_DEPTH = 3
 
@@ -344,18 +348,71 @@ def check_command(cmd: str, win_shell_rules: bool = True, _depth: int = 0):
     return "allow", []
 
 
+def _strip_win_device_prefix(p: str) -> str:
+    """剥离 Windows 扩展长路径/设备前缀（\\?\ 与 \\.\），统一盘符与 UNC 形态。"""
+    s = str(p or "").strip()
+    m_unc = WIN_DEV_UNC_RE.match(s)
+    if m_unc:
+        return "\\\\" + m_unc.group(1).replace("/", "\\")
+    m_drv = WIN_DEV_DRIVE_RE.match(s)
+    if m_drv:
+        return m_drv.group(1)
+    return s
+
+
+def _strip_ntfs_ads_from_win_path(p: str) -> str:
+    """剥离 Windows 路径盘符后各段的 NTFS 备用数据流后缀（::$DATA）与尾部点/空格。"""
+    s = _strip_win_device_prefix(p)
+    if len(s) >= 2 and s[0].isalpha() and s[1] == ":":
+        drv, tail = s[:2], s[2:]
+    elif s.startswith("\\\\"):
+        drv, tail = "\\\\", s[2:]
+    else:
+        return s
+    parts = []
+    for seg in re.split(r"([\\/]+)", tail):
+        if not seg or seg[0] in ("\\", "/"):
+            parts.append(seg)
+        elif seg in (".", ".."):
+            parts.append(seg)
+        else:
+            cleaned = seg.split(":", 1)[0].rstrip(". ")
+            parts.append(cleaned if cleaned else seg)
+    return drv + "".join(parts)
+
+
+def _resolve_real_with_missing_tail(expanded: str) -> str:
+    """解析 symlink/junction，兼容目标文件及多级父目录尚不存在的场景。"""
+    clean = _strip_ntfs_ads_from_win_path(expanded)
+    try:
+        return _strip_win_device_prefix(os.path.realpath(clean))
+    except OSError:
+        cur = os.path.normpath(clean)
+        tails = []
+        while True:
+            parent, leaf = os.path.split(cur)
+            if not leaf or parent == cur:
+                return _strip_win_device_prefix(os.path.normpath(clean))
+            tails.append(leaf)
+            cur = parent
+            if os.path.exists(cur):
+                try:
+                    base_real = _strip_win_device_prefix(os.path.realpath(cur))
+                    return os.path.join(base_real, *reversed(tails))
+                except OSError:
+                    continue
+
+
 def _norm_abs_path(target_path: str, cwd: str = "") -> str:
-    """归一化路径并尽可能解析 symlink/junction（禁止裸 startswith 边界判定）。"""
-    raw = str(target_path or "").strip().strip("\"'")
+    """归一化路径并尽可能解析 symlink/junction（兼容 \\?\ 长路径前缀与 NTFS ::$DATA 剥离）。"""
+    raw = _strip_ntfs_ads_from_win_path(str(target_path or "").strip().strip("\"'"))
     if not raw:
         return ""
-    expanded = os.path.expandvars(os.path.expanduser(raw))
+    expanded = _strip_ntfs_ads_from_win_path(os.path.expandvars(os.path.expanduser(raw)))
     if not os.path.isabs(expanded):
-        expanded = os.path.join(cwd, expanded) if cwd else os.path.abspath(expanded)
-    try:
-        resolved = os.path.realpath(expanded)
-    except OSError:
-        resolved = os.path.normpath(expanded)
+        base_cwd = _strip_win_device_prefix(str(cwd or "").strip().strip("\"'"))
+        expanded = os.path.join(base_cwd, expanded) if base_cwd else os.path.abspath(expanded)
+    resolved = _resolve_real_with_missing_tail(expanded)
     return os.path.normcase(os.path.normpath(resolved))
 
 
@@ -380,6 +437,10 @@ def _is_under_posix_root(norm_posix_target: str, posix_root: str) -> bool:
         return False
 
 
+def _clean_seg_name(seg: str) -> str:
+    return seg.split(":", 1)[0].rstrip(". ").lower()
+
+
 def check_path(target_path: str, cwd: str = "", policy: dict = None):
     """基于 commonpath 的写/编辑路径边界守卫，返回 (decision, reasons)。
 
@@ -387,13 +448,21 @@ def check_path(target_path: str, cwd: str = "", policy: dict = None):
       - deny_roots: list[str]  禁止写入的根目录（硬拒）
       - ask_roots:  list[str]  须先获用户授权的根目录（force_ask）
       - allow_roots: list[str] 可选，若非空则要求路径落在其中一个根下，否则 force_ask
+      - protect_self: bool     默认 True，开启守卫脚本自身所在目录自保禁写
+      - disable_flag_path: str 可选，禁止带内写入 --disable-flag 指定的紧急开关文件
     """
-    raw = str(target_path or "").strip().strip("\"'")
-    if not raw:
+    raw_orig = str(target_path or "").strip().strip("\"'")
+    if not raw_orig:
         return "allow", []
     pol = policy if isinstance(policy, dict) else {}
     deny_reasons = []
     ask_reasons = []
+
+    # 0. 拦截非标准底层 Win32 设备命名空间路径（如 \\?\Volume{...}、\\.\PhysicalDrive0、GLOBALROOT）
+    stripped_raw = _strip_win_device_prefix(raw_orig)
+    if WIN_DEV_RAW_RE.match(stripped_raw):
+        return "deny", [f"禁止直接访问底层设备命名空间路径: {target_path}"]
+    raw = stripped_raw
 
     # 1. 纯 POSIX 系统路径跨平台校验（避免在 Windows 上被误拼当前盘符）
     posix_like = raw.replace("\\", "/")
@@ -403,17 +472,18 @@ def check_path(target_path: str, cwd: str = "", policy: dict = None):
             if _is_under_posix_root(pnorm, root):
                 deny_reasons.append(f"禁止写入系统目录: {target_path}")
                 break
-        p_segs = [s.lower() for s in pnorm.split("/") if s]
+        p_segs = [_clean_seg_name(s) for s in pnorm.split("/") if s]
     else:
-        p_segs = [s.lower() for s in re.split(r"[\\/]+", raw) if s]
+        p_segs = [_clean_seg_name(s) for s in re.split(r"[\\/]+", raw) if s]
 
     norm_t = _norm_abs_path(raw, cwd=cwd)
     if norm_t:
-        t_segs = [s.lower() for s in re.split(r"[\\/]+", norm_t) if s]
+        drive_t, tail_t = os.path.splitdrive(norm_t)
+        t_segs = [_clean_seg_name(s) for s in re.split(r"[\\/]+", tail_t if drive_t else norm_t) if s]
     else:
         t_segs = p_segs
 
-    # 2. Windows 系统目录校验（兼容跨盘符，严格按 commonpath）
+    # 2. Windows 系统目录校验 + 内置守卫脚本目录与紧急开关自保禁写
     drive, _ = os.path.splitdrive(norm_t)
     if drive:
         for sub in WIN_SYSTEM_SUBS:
@@ -421,8 +491,17 @@ def check_path(target_path: str, cwd: str = "", policy: dict = None):
             if _is_under_root(norm_t, sys_root):
                 deny_reasons.append(f"禁止写入系统目录: {target_path}")
                 break
+    if pol.get("protect_self", True):
+        self_dir_norm = _norm_abs_path(_SELF_SCRIPTS_DIR)
+        if self_dir_norm and _is_under_root(norm_t, self_dir_norm):
+            deny_reasons.append(f"命中守卫脚本目录内置自保硬拒线: {target_path}")
+    dis_flag_raw = str(pol.get("disable_flag_path") or "").strip()
+    if dis_flag_raw:
+        dis_norm = _norm_abs_path(dis_flag_raw, cwd=cwd)
+        if dis_norm and _is_under_root(norm_t, dis_norm):
+            deny_reasons.append(f"禁止带内写入守卫紧急放行开关: {target_path}")
 
-    # 3. 密钥目录段与私钥文件名硬拒（精确匹配完整段名）
+    # 3. 密钥目录段与私钥文件名硬拒（精确匹配剥离 ADS/尾点后的完整段名）
     all_segs = set(p_segs) | set(t_segs)
     hit_sens_dir = sorted(all_segs & SENSITIVE_PATH_SEGS)
     if hit_sens_dir:
@@ -634,7 +713,7 @@ def evaluate_payload(payload: dict, win_shell_rules: bool = True, ask_mode: str 
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.0 命令与路径硬门禁守卫")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.1 命令与路径硬门禁守卫")
     parser.add_argument("--no-win-shell", action="store_true", help="关闭 Windows PowerShell 专有别名/全路径拦截")
     parser.add_argument("--ask-mode", choices=("force_ask", "ask", "deny"), default="force_ask", help="需授权操作返回决策")
     parser.add_argument("--check-cmd", default="", help="命令行直接单测一条命令字符串")
@@ -647,6 +726,7 @@ def main():
         sys.stdout.write(json.dumps({"decision": "allow"}))
         return 0
 
+    cli_pol = {"disable_flag_path": args.disable_flag} if args.disable_flag else None
     win_rules = (os.name == "nt") and (not args.no_win_shell)
     if args.check_cmd:
         dec, reasons = check_command(args.check_cmd, win_shell_rules=win_rules)
@@ -654,7 +734,7 @@ def main():
         return 0 if dec == "allow" else (2 if dec == "deny" else 1)
 
     if args.check_path:
-        dec, reasons = check_path(args.check_path, cwd=args.cwd)
+        dec, reasons = check_path(args.check_path, cwd=args.cwd, policy=cli_pol)
         print(json.dumps({"decision": dec, "reasons": reasons}, ensure_ascii=False))
         return 0 if dec == "allow" else (2 if dec == "deny" else 1)
 
@@ -664,7 +744,7 @@ def main():
             out = {"decision": "deny", "reason": "[command-guard] stdin 为空，按 fail-closed 拦截"}
         else:
             payload = json.loads(raw)
-            out = evaluate_payload(payload, win_shell_rules=win_rules, ask_mode=args.ask_mode)
+            out = evaluate_payload(payload, win_shell_rules=win_rules, ask_mode=args.ask_mode, path_policy=cli_pol)
     except Exception as exc:
         out = {"decision": "deny", "reason": f"[command-guard] 守卫异常 ({type(exc).__name__}: {exc})，按 fail-closed 拦截"}
     sys.stdout.write(json.dumps(out, ensure_ascii=False))

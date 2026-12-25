@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""engineering-habits-kit v2.1.0 全量自动化回归测试（纯 stdlib，临时目录自回收净增量为 0）。"""
+"""engineering-habits-kit v2.1.1 全量自动化回归测试（纯 stdlib，临时目录自回收净增量为 0）。"""
 
 import atexit
 import json
@@ -329,12 +329,13 @@ def test_command_guard():
         assert len(cases) >= 30, f"夹具条数不足: {len(cases)}"
         for case in cases:
             cid, kind, inp, exp = case["id"], case["kind"], case["input"], case["expect"]
+            case_pol = case.get("policy", pol)
             if kind == "cmd":
                 got, _ = command_guard.check_command(inp, win_shell_rules=True)
             elif kind == "path":
-                got, _ = command_guard.check_path(inp, policy=pol)
+                got, _ = command_guard.check_path(inp, policy=case_pol)
             elif kind == "payload":
-                got = command_guard.evaluate_payload(inp, win_shell_rules=True, path_policy=pol)["decision"]
+                got = command_guard.evaluate_payload(inp, win_shell_rules=True, path_policy=case_pol)["decision"]
             elif kind == "raw_stdin":
                 r = subprocess.run(
                     [sys.executable, str(SCRIPTS / "command_guard.py")],
@@ -352,7 +353,32 @@ def test_command_guard():
             input="{broken", capture_output=True, text=True, encoding="utf-8", timeout=10,
         )
         assert r_dis.returncode == 0 and json.loads(r_dis.stdout)["decision"] == "allow", r_dis.stdout
-        print(f"[PASS] command_guard 三级硬门禁/共享夹具({len(cases)}条)/路径边界/fail-closed/紧急开关 通过")
+
+        # 内置守卫脚本目录自保禁写与 --disable-flag 未创建时的带内禁写断言
+        assert command_guard.check_path(str(SCRIPTS / "command_guard.py"))[0] == "deny"
+        assert command_guard.check_path(str(SCRIPTS / "command_guard.py") + ("::$DATA" if os.name == "nt" else ""))[0] == "deny"
+        unborn_flag = _mk_temp("ah2_unborn_dis_") / "guard.disable"
+        r_block_flag = subprocess.run(
+            [sys.executable, str(SCRIPTS / "command_guard.py"), "--disable-flag", str(unborn_flag)],
+            input=json.dumps({"toolCall": {"name": "write_file", "args": {"Path": str(unborn_flag), "Content": "1"}}}),
+            capture_output=True, text=True, encoding="utf-8", timeout=10,
+        )
+        assert r_block_flag.returncode == 0 and json.loads(r_block_flag.stdout)["decision"] == "deny", r_block_flag.stdout
+
+        # Windows Directory Junction 缺失尾部穿透与 \\?\ 长路径前缀断言（兼容 v2.1.x allow_roots -> force_ask）
+        if os.name == "nt":
+            j_base = _mk_temp("ah2_junc_")
+            ws_dir, out_dir = j_base / "workspace", j_base / "outside"
+            ws_dir.mkdir()
+            out_dir.mkdir()
+            junc_p = ws_dir / "link_out"
+            r_mk = subprocess.run(["cmd", "/c", "mklink", "/J", str(junc_p), str(out_dir)], capture_output=True, text=True, timeout=10)
+            assert r_mk.returncode == 0, r_mk.stdout + r_mk.stderr
+            lp = _bs * 2 + "?" + _bs
+            assert command_guard.check_path(lp + str(junc_p / "new_sub" / "brand_new.txt"), policy={"deny_roots": [str(out_dir)]})[0] == "deny"
+            assert command_guard.check_path(lp + str(junc_p / "new_sub" / "brand_new.txt"), policy={"allow_roots": [str(ws_dir)]})[0] == "force_ask"
+
+        print(f"[PASS] command_guard 三级硬门禁/共享夹具({len(cases)}条)/路径边界/自保/Junction/长路径/fail-closed 通过")
     else:
         print("[PASS] command_guard 三级硬门禁/反斜杠保留/系统全子树/单文件放行/MCP 载荷拦截 通过")
 

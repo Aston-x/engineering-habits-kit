@@ -1,4 +1,4 @@
-# 核心工程工作纪律（v2.1.0 常驻底线）
+# 核心工程工作纪律（v2.1.1 常驻底线）
 
 本规则集为跨工具工程协作的常驻底线（适用于 `AGENTS.md` / `GEMINI.md` / `CLAUDE.md`）；个人语言或排版偏好请另置 `preferences.md`，与工程底线解耦。
 
@@ -17,7 +17,7 @@
 
 ## 内置 4 个骨干 Skill
 
-- `cross-agent-rules-sync`：v2.1.0 极简预算骨架（35/10/80 行）、单一受控标记同步与 `adopt_markers` 平滑接管、金丝雀与外置备份轮转、路线 A 脱敏门禁（仅扫外发产物）、双平台引用审计、`command_guard.py` 命令与路径硬门禁守卫（fail-closed + 共享夹具）、增量熔断锁存与全量回归自检。
+- `cross-agent-rules-sync`：v2.1.1 极简预算骨架（35/10/80 行）、单一受控标记同步与 `adopt_markers` 平滑接管、金丝雀与外置备份轮转、路线 A 脱敏门禁（仅扫外发产物）、双平台引用审计、`command_guard.py` 命令与路径硬门禁守卫（fail-closed + 共享夹具）、增量熔断锁存与全量回归自检。
 - `runtime-evidence-debugging`：服务异常、网络四态排查、三源判活、SPA 抓取区分与对照组核验。
 - `windows-agent-pitfalls`：Windows 编码/换行（BOM/CRLF/LF）、别名/管道、提权/隐藏桌面、Junction/venv 与 SQLite WAL。
 - `safe-engineering-verification`：真实退出码校验、测试隔离、白名单边界（禁 `startswith`）、清理三层校验与多代理单一写者。

@@ -1,4 +1,4 @@
-# engineering-habits-kit (Antigravity Plugin v2.1.0)
+# engineering-habits-kit (Antigravity Plugin v2.1.1)
 
 本目录仅保存插件骨架（`plugin.json`、`mcp_config.json`、`rules/AGENTS.md`、`assets/logo.svg`、`assets/plugins-panel.html`），避免仓库内出现重复镜像副本。`skills/`、`mcp/server.mjs`、`plugins-catalog.json`、`agents-map.json` 均以仓库根目录为唯一源，由 `install.bat` / `install.sh` / `scripts/package_release.py` 在安装或打包时组装。
 

@@ -263,7 +263,7 @@ def check_dsh_guard(root: Path, cfg: dict):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.0 健康体检器")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.1 健康体检器")
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="规则根目录")
     parser.add_argument("--distill", action="store_true", help="同时执行 fail-closed 脱敏门禁（仅扫外发产物目录）")
     parser.add_argument("--distill-target", default="", help="外发脱敏产物目录/压缩包（覆盖 config.json distill_target；留空则查 <root>/distilled）")

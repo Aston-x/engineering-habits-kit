@@ -141,7 +141,7 @@ def install_via_cli(ids, mirror_id):
 def main():
     cat = load_catalog()
     valid_mirrors = [m["id"] for m in cat.get("mirrors", [])] or ["direct"]
-    parser = argparse.ArgumentParser(description=f"插件选装页面启动器与终端选装工具 (v{cat.get('version', '2.1.0')})")
+    parser = argparse.ArgumentParser(description=f"插件选装页面启动器与终端选装工具 (v{cat.get('version', '2.1.1')})")
     parser.add_argument("--cli", action="store_true", help="在终端列出或安装选装插件，不打开页面")
     parser.add_argument("--install", nargs="*", default=[], help="指定要安装的开源插件 ID（配合 --cli）")
     parser.add_argument("--mirror", default=valid_mirrors[0], choices=valid_mirrors, help="GitHub 拉取路线")
@@ -151,7 +151,7 @@ def main():
         return install_via_cli(args.install, args.mirror)
 
     if args.cli:
-        print(f"=== 必装本体插件 (v{cat.get('version', '2.1.0')}) ===")
+        print(f"=== 必装本体插件 (v{cat.get('version', '2.1.1')}) ===")
         print(f"  * {cat['corePlugin']['id']} - {cat['corePlugin']['name']}")
         print("\n=== 可选装插件清单 ===")
         for p in cat.get("optionalPlugins", []):
