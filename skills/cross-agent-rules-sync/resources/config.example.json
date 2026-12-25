@@ -3,7 +3,6 @@
   "rules_root": "<规则根目录>",
   "backup_root": "<可选：外部备份目录，留空则使用 rules_root/_backup>",
   "max_backups": 4,
-  "include_preferences": false,
   "canary_target": "<可选：先验证的金丝雀入口路径>",
   "targets": {},
   "pointer_targets": {

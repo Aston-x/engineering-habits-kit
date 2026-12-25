@@ -1,5 +1,5 @@
 {
-  "_comment": "engineering-habits-kit v2.1.1 command_guard 共享回归夹具（43 条，纯脱敏路径，覆盖命令/嵌套 -c/MCP/Claude Code/路径边界/长路径 \\\\?\\/NTFS ::$DATA/异常 fail-closed）",
+  "_comment": "engineering-habits-kit v2.1.2 command_guard 共享回归夹具（43 条，纯脱敏路径，覆盖命令/嵌套 -c/MCP/通用工具载荷/路径边界/长路径 \\\\?\\/NTFS ::$DATA/异常 fail-closed）",
   "path_policy": {
     "deny_roots": [],
     "ask_roots": [

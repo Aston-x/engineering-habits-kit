@@ -4,25 +4,24 @@ description: >-
   当用户希望搭建「跨 AI 工具单一权威规则源 + 精简预算骨架（35/10/80 行）+
   单一受控标记与跨体系互斥同步 + 金丝雀发布 + 外置备份轮转 + fail-closed 三态脱敏门禁 +
   双平台引用审计 + 增量熔断校验」骨干体系时使用此技能。
-  Use when bootstrapping a v2.1.1 cross-agent rules backbone with single source of truth,
+  Use when bootstrapping a v2.1.2 cross-agent rules backbone with single source of truth,
   strict budgets, canary sync, foreign-marker mutex, backup rotation, fail-closed
   sanitization, dual-platform ref audit, command guard, or incremental delta verification.
 ---
 
-# 跨 AI 工具规则体系骨干与同步工具链（v2.1.1）
+# 跨 AI 工具规则体系骨干与同步工具链（v2.1.2）
 
 用于快速建立一套轻量、可验证、可随 Git 演进的 AI Agent 规则骨架，不含个人路径、业务参数或多余审美约束。
 
 ## 快速初始化
 
-1. **初始化 v2.1.1 规则骨架**（不覆盖已有文件；已有实例仅升级核心脚本可传 `--upgrade-scripts`）：
+1. **初始化 v2.1.2 规则骨架**（不覆盖已有文件；已有实例仅升级核心脚本可传 `--upgrade-scripts`）：
    ```bash
    python ./scripts/init_habits_repo.py --dest "<目标规则根目录>"
    python ./scripts/init_habits_repo.py --dest "<已有规则根目录>" --upgrade-scripts
    ```
-2. **填写本机配置（可选偏好解耦）**：
+2. **填写本机配置**：
    - 复制 `config.example.json` 为 `config.json`，按需填写 `rules_root`、`backup_root`（建议指向非系统盘）、`canary_target`、`pointer_targets`、`summary_sources`、`marker_targets`、`foreign_markers`、`max_backups`（默认 `4`）。
-   - 如需个人语言或风格偏好，复制 `preferences.example.md` 为 `preferences.md` 并在 `config.json` 中设 `"include_preferences": true`（偏好块会注入受控标记内部，与工程底线解耦）。
    - 如需扩展垂直领域，复制 `rules/topic.example.md` 挂载至 `rules/00-INDEX.md`。
 3. **自检、金丝雀同步与体检**：
    ```bash
@@ -46,4 +45,4 @@ description: >-
 - 骨架与治理说明：[references/architecture-and-distillation.md](./references/architecture-and-distillation.md)
 - 初始化与升级脚本：[init_habits_repo.py](./scripts/init_habits_repo.py)（支持 `--upgrade-scripts`）
 - 8 个核心脚本（部署至 `<目标规则根目录>/scripts/`）：[sync.py](./scripts/sync.py)、[health_check.py](./scripts/health_check.py)、[audit_refs.py](./scripts/audit_refs.py)、[distill_check.py](./scripts/distill_check.py)、[verify_delta.py](./scripts/verify_delta.py)、[command_guard.py](./scripts/command_guard.py)、[livefacts.py](./scripts/livefacts.py)、[selftest.py](./scripts/selftest.py)
-- v2.1.1 通用骨架模板：[resources/](./resources/)（`core_rules_snippet.md`、`preferences.example.md`、`SYMPTOM-INDEX.md`、`HANDOFF.template.md`、`config.example.json`、`rules/{00-INDEX,A,B,C,D,topic.example}.md`、`evals/E1-E5-rubric.md`、`archive/incidents/README.md`）
+- v2.1.2 通用骨架模板：[resources/](./resources/)（`core_rules_snippet.md`、`SYMPTOM-INDEX.md`、`HANDOFF.template.md`、`config.example.json`、`rules/{00-INDEX,A,B,C,D,topic.example}.md`、`evals/E1-E5-rubric.md`、`archive/incidents/README.md`）

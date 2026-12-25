@@ -2,11 +2,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MIRROR="direct"
-PLUGINS=""
 AGENTS="auto"
 HOME_OVERRIDE=""
-OPEN_PORTAL=0
 DRY_RUN=0
 KEEP_SYNC_MANAGED=0
 HAD_FAILURE=0
@@ -17,14 +14,11 @@ usage() {
   bash install.sh [参数]
 
 常用参数：
-  --dry-run                              仅预览探测结果与拟写入路径，不修改文件
-  --mirror direct|gh-proxy|ghproxy-net   拉取选装插件路线（默认 direct）
-  --plugins id1,id2                      额外安装选装开源插件（仅命中 Antigravity 时写入 .gemini）
-  --agents auto|all|antigravity,doubao   指定目标 Agent（默认 auto，规则见 agents-map.json）
-  --home <路径>                          覆盖默认目标用户主目录
-  --keep-sync-managed                    保留外部 sync.py 托管块不覆盖（默认扫出所有旧规则并完全覆盖）
-  --open-portal                          安装完成后尝试打开离线插件选装页
-  -h, --help                             显示帮助
+  --dry-run                    仅预览探测结果与拟写入路径，不修改文件
+  --agents auto|all|codex,...  指定目标 Agent（默认 auto，规则见 agents-map.json）
+  --home <路径>                覆盖默认目标用户主目录
+  --keep-sync-managed          保留外部 sync.py 托管块不覆盖（默认扫出所有旧规则并完全覆盖）
+  -h, --help                   显示帮助
 EOF
 }
 
@@ -40,26 +34,20 @@ require_value() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
-    --mirror) require_value "$1" "$#"; MIRROR="$2"; shift 2 ;;
-    --plugins) require_value "$1" "$#"; PLUGINS="$2"; shift 2 ;;
     --agents) require_value "$1" "$#"; AGENTS="$2"; shift 2 ;;
     --home) require_value "$1" "$#"; HOME_OVERRIDE="$2"; shift 2 ;;
-    --open-portal) OPEN_PORTAL=1; shift ;;
     --keep-sync-managed) KEEP_SYNC_MANAGED=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[错误] 无法识别的参数: $1（使用 --help 查看用法）" >&2; exit 2 ;;
   esac
 done
 
-# 镜像取值将在加载 Python 与 plugins-catalog.json 后动态校验（禁止硬编码前缀）
-
 TARGET_HOME="${HOME_OVERRIDE:-$HOME}"
 TS="$(date +%Y%m%d-%H%M%S)_$$"
 BACKUP_ROOT="$TARGET_HOME/.ai-habits-kit/backup/$TS"
 CORE_RULE_FILE="$REPO_ROOT/standalone-rules/AGENTS.core.md"
 AGENTS_MAP_FILE="$REPO_ROOT/agents-map.json"
-CATALOG_FILE="$REPO_ROOT/plugins-catalog.json"
-PLUGIN_SRC="$REPO_ROOT/antigravity-plugin/engineering-habits-kit"
+VERSION_FILE="$REPO_ROOT/VERSION"
 SKILLS_SRC="$REPO_ROOT/skills"
 MANAGED_MARKER_RE='CORE-RULES-SYNC-BEGIN|BEGIN:[[:space:]]*engineering-habits|BEGIN:[[:space:]]*ai-habits|AI-HABITS(-RULES)?-BEGIN|rules-sync-begin|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护'
 CORE_COMMITTED=0
@@ -120,22 +108,7 @@ cleanup_tx() {
 }
 trap cleanup_tx EXIT
 
-is_valid_plugin_dir() {
-  local d="$1"
-  [ -d "$d" ] && [ -f "$d/plugin.json" ] || return 1
-  if [ -n "$PY_BIN" ]; then
-    "$PY_BIN" -c 'import json,sys; o=json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(0 if isinstance(o, dict) and isinstance(o.get("name"), str) and o["name"].strip() else 1)' "$d/plugin.json" 2>/dev/null
-    return $?
-  fi
-  grep -Eq '"name"[[:space:]]*:[[:space:]]*"[^"]+"' "$d/plugin.json" 2>/dev/null
-}
-
-GIT_SSL_ARGS=()
-case "$(uname -s 2>/dev/null || echo unknown)" in
-  MINGW*|MSYS*|CYGWIN*) GIT_SSL_ARGS=(-c http.sslBackend=openssl -c http.version=HTTP/1.1) ;;
-esac
-
-if [ ! -f "$CORE_RULE_FILE" ] || [ ! -f "$AGENTS_MAP_FILE" ] || [ ! -d "$PLUGIN_SRC" ] || [ ! -f "$CATALOG_FILE" ]; then
+if [ ! -f "$CORE_RULE_FILE" ] || [ ! -f "$AGENTS_MAP_FILE" ] || [ ! -d "$SKILLS_SRC" ]; then
   echo "[错误] 仓库文件不完整，请在仓库根目录执行本脚本。" >&2
   exit 1
 fi
@@ -150,31 +123,9 @@ done
 PY_LABEL="${PY_BIN:+$(basename "$PY_BIN")}"
 PY_LABEL="${PY_LABEL:-python3}"
 
-APP_VER="2.1.1"
-if [ -n "$PY_BIN" ]; then
-  APP_VER="$("$PY_BIN" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("version", "2.1.1"))' "$CATALOG_FILE" 2>/dev/null || echo "2.1.1")"
-fi
-
-MIRROR_PREFIX=""
-if [ -n "$PY_BIN" ]; then
-  MIRROR_OUT="$("$PY_BIN" - "$CATALOG_FILE" "$MIRROR" <<'PYEOF'
-import json, sys
-cat = json.load(open(sys.argv[1], "r", encoding="utf-8"))
-want = sys.argv[2]
-mirrors = cat.get("mirrors") or []
-for m in mirrors:
-    if m.get("id") == want:
-        print(m.get("prefix") or "")
-        sys.exit(0)
-opts = "|".join(str(m.get("id")) for m in mirrors if m.get("id"))
-print(f"[错误] 不支持的 --mirror 取值: {want}（可选: {opts}）", file=sys.stderr)
-sys.exit(2)
-PYEOF
-  )" || exit 2
-  MIRROR_PREFIX="${MIRROR_OUT%$'\r'}"
-elif [ "$MIRROR" != "direct" ]; then
-  echo "[错误] 未检测到 Python，无法从 plugins-catalog.json 解析镜像路线: $MIRROR" >&2
-  exit 2
+APP_VER="2.1.2"
+if [ -f "$VERSION_FILE" ]; then
+  APP_VER="$(tr -d '[:space:]' < "$VERSION_FILE")"
 fi
 echo "=== 工程纪律与排障技能套件安装报告 (v${APP_VER}) ==="
 echo "模式: $([ "$DRY_RUN" -eq 1 ] && echo 'DryRun 只读预览' || echo '执行安装') | 目标主目录: $TARGET_HOME"
@@ -244,7 +195,6 @@ else
   echo "[提示] 未检测到可用 Python，跳过自动探测；仅向通用目录 ~/.agents/skills 部署 Skill。"
 fi
 
-HAS_ANTIGRAVITY=0
 echo "探测结果（目标 ${#SELECTED_ROWS[@]} 个）:"
 if [ ${#SELECTED_ROWS[@]} -eq 0 ]; then
   echo "  未自动探测到满足标志条件的已安装 Agent；仅向通用目录 ~/.agents/skills/ 部署 Skill。"
@@ -252,7 +202,6 @@ else
   for row in "${SELECTED_ROWS[@]}"; do
     IFS=$'\t' read -r aid aname akind arule askill areason <<< "$row"
     echo "  - $aid ($aname) [$areason]"
-    [ "$aid" = "antigravity" ] && HAS_ANTIGRAVITY=1
   done
 fi
 
@@ -262,15 +211,15 @@ if [ "$DRY_RUN" -eq 1 ]; then
     IFS=$'\t' read -r aid aname akind arule askill areason <<< "$row"
     echo "[预览] $aid -> 规则: $arule | 技能: $askill"
     if [ -n "$PY_BIN" ]; then
-      "$PY_BIN" - "$arule" "$KEEP_SYNC_MANAGED" "$aid" "$HAS_ANTIGRAVITY" <<'PYEOF'
+      "$PY_BIN" - "$arule" "$KEEP_SYNC_MANAGED" <<'PYEOF'
 import os, re, sys
-rule_p, keep_sync, aid, has_ag = sys.argv[1], sys.argv[2] == "1", sys.argv[3], sys.argv[4] == "1"
+rule_p, keep_sync = sys.argv[1], sys.argv[2] == "1"
 MARKER_RE = re.compile(r"CORE-RULES-SYNC-BEGIN|BEGIN:\s*engineering-habits|BEGIN:\s*ai-habits|AI-HABITS(?:-RULES)?-BEGIN|rules-sync-begin|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护", re.I)
 LEGACY_NAME_RE = re.compile(r"^(?:00-machine-rules|00-core-rules|00-ai-habits|00-habits|ai-habits.*|engineering-habits.*|core-rules.*|rules-sync.*)\.(?:md|mdc)$", re.I)
 if os.path.isfile(rule_p):
     txt = open(rule_p, "r", encoding="utf-8", errors="replace").read()
     if MARKER_RE.search(txt):
-        lbl = "跳过（--keep-sync-managed）" if keep_sync else ("拟剥离旧规则避免与插件双重注入" if aid == "antigravity" and has_ag else "拟剥离所有旧规则块并覆盖写入唯一新块")
+        lbl = "跳过（--keep-sync-managed）" if keep_sync else "拟剥离所有旧规则块并覆盖写入唯一新块"
         print(f"[预览·旧规则] {lbl}: {rule_p}")
 d = os.path.dirname(rule_p)
 if os.path.isdir(d):
@@ -294,12 +243,6 @@ if os.path.isdir(d):
 PYEOF
     fi
   done
-  if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
-    echo "[预览] 将部署 Antigravity 本体插件: $TARGET_HOME/.gemini/config/plugins/engineering-habits-kit"
-  else
-    echo "[预览] 未命中 Antigravity，跳过创建 .gemini/config/plugins/"
-  fi
-  if [ -n "$PLUGINS" ]; then echo "[预览] 选装插件参数: $PLUGINS（镜像: $MIRROR）"; fi
   exit 0
 fi
 
@@ -664,63 +607,10 @@ for sd in "${SKILL_TARGETS[@]}"; do
   echo "[已确认] 技能集 (${cnt} 个): $sd"
 done
 
-# 2. 仅在目标包含 Antigravity 时部署本体插件（从唯一源实时组装）
-if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
-  PLUGIN_DST="$TARGET_HOME/.gemini/config/plugins/engineering-habits-kit"
-  mkdir -p "$(dirname "$PLUGIN_DST")"
-  copy_dir_clean "$PLUGIN_SRC" "$PLUGIN_DST" 1
-  mkdir -p "$PLUGIN_DST/mcp" "$PLUGIN_DST/assets"
-  copy_dir_clean "$SKILLS_SRC" "$PLUGIN_DST/skills"
-  cp "$REPO_ROOT/mcp/server.mjs" "$PLUGIN_DST/mcp/server.mjs"
-  cp "$CATALOG_FILE" "$PLUGIN_DST/assets/plugins-catalog.json"
-  cp "$AGENTS_MAP_FILE" "$PLUGIN_DST/assets/agents-map.json"
-
-  NODE_BIN="$(command -v node || true)"
-  if [ -n "$NODE_BIN" ]; then
-    NODE_CMD="$NODE_BIN"
-    if command -v cygpath >/dev/null 2>&1; then
-      NODE_CMD="$(cygpath -w "$NODE_BIN")"
-      case "$NODE_CMD" in
-        *.exe) ;;
-        *) [ -f "${NODE_CMD}.exe" ] && NODE_CMD="${NODE_CMD}.exe" ;;
-      esac
-    fi
-    NODE_CMD_JSON="${NODE_CMD//\\/\\\\}"
-    cat > "$PLUGIN_DST/mcp_config.json" <<EOF
-{
-  "mcpServers": {
-    "panel": {
-      "command": "$NODE_CMD_JSON",
-      "args": [
-        "\${PLUGIN_ROOT}/mcp/server.mjs"
-      ]
-    }
-  }
-}
-EOF
-  fi
-  if is_valid_plugin_dir "$PLUGIN_DST" && [ -f "$PLUGIN_DST/mcp/server.mjs" ] && [ -f "$PLUGIN_DST/assets/plugins-catalog.json" ] && [ -f "$PLUGIN_DST/assets/agents-map.json" ] && [ -f "$PLUGIN_DST/assets/plugins-panel.html" ] && [ -f "$PLUGIN_DST/skills/cross-agent-rules-sync/SKILL.md" ]; then
-    echo "[已确认] 本体必装插件: $PLUGIN_DST (Node=${NODE_BIN:-未检测到})"
-  else
-    echo "[已失败] 本体必装插件验证失败: $PLUGIN_DST"
-    HAD_FAILURE=1
-  fi
-else
-  echo "[已跳过] 未命中 Antigravity，跳过部署 .gemini/config/plugins/engineering-habits-kit"
-fi
-
-# 3. 清理同目录旧规则并落地各 Agent 常驻规则（默认扫出所有旧规则并完全覆盖）
+# 2. 清理同目录旧规则并落地各 Agent 常驻规则（所有客户端一视同仁）
 for row in "${SELECTED_ROWS[@]}"; do
   IFS=$'\t' read -r aid aname akind arule askill areason <<< "$row"
   clean_legacy_siblings_and_target "$arule" "$aname" "siblings"
-  if [ "$aid" = "antigravity" ] && [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
-    if [ ! -f "$arule" ]; then
-      echo "[已跳过] Antigravity 全局 GEMINI.md（已由本体插件 rules/AGENTS.md 注入常驻底线，避免双重占用上下文）: $arule"
-    else
-      clean_legacy_siblings_and_target "$arule" "$aname" "ag_global"
-    fi
-    continue
-  fi
   if [ "$akind" = "standalone" ]; then
     res="$(write_standalone_rule "$arule")"
   else
@@ -743,122 +633,13 @@ if [ "$HAD_FAILURE" -ne 0 ]; then
 fi
 CORE_COMMITTED=1
 
-# 4. 可选插件拉取（从 plugins-catalog.json 单一源读取，且仅在命中 Antigravity 时写入 .gemini）
-resolve_plugin_spec() {
-  local want_id="$1"
-  if [ -n "$PY_BIN" ]; then
-    "$PY_BIN" - "$CATALOG_FILE" "$want_id" <<'PYEOF'
-import json, sys
-cat = json.load(open(sys.argv[1], "r", encoding="utf-8"))
-wid = sys.argv[2]
-for p in cat.get("optionalPlugins") or []:
-    if p.get("id") == wid and p.get("installKind") == "git-plugin" and p.get("repoUrl") and p.get("pluginDirName"):
-        ref = str(p.get("ref") or "").strip()
-        commit = str(p.get("commit") or "").strip().lower()
-        print(f"{p['pluginDirName']}\t{p['repoUrl']}\t{ref}\t{commit}")
-        break
-PYEOF
-  else
-    echo "[提示] 未检测到 Python，无法从 plugins-catalog.json 解析锁定版本。" >&2
-    return 1
-  fi
-}
-
-if [ -n "$PLUGINS" ]; then
-  if [ "$HAS_ANTIGRAVITY" -ne 1 ]; then
-    echo "[已跳过] 未命中 Antigravity，跳过向 .gemini/config/plugins/ 安装选装插件（可用 --agents antigravity 显式启用）"
-  else
-    PLUGINS_BASE="$TARGET_HOME/.gemini/config/plugins"
-    mkdir -p "$PLUGINS_BASE"
-    IFS=',' read -ra OPT_IDS <<< "$PLUGINS"
-    for pid in "${OPT_IDS[@]}"; do
-      pid="$(echo "$pid" | tr -d '[:space:]')"
-      [ -z "$pid" ] && continue
-      spec_line="$(resolve_plugin_spec "$pid" || true)"
-      if [ -z "$spec_line" ]; then
-        echo "[已跳过] $pid: 请在插件选装页面查看引导或使用 Marketplace 卡片安装"
-        continue
-      fi
-      IFS=$'\t' read -r dir_name repo pinned_ref pinned_commit <<< "$spec_line"
-      if ! [[ "$dir_name" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$dir_name" == *..* ]]; then
-        echo "[已失败] 选装插件 $pid: 非法目录名 $dir_name"
-        HAD_FAILURE=1
-        continue
-      fi
-      dst_opt="$PLUGINS_BASE/$dir_name"
-      if [ -d "$dst_opt/.git" ]; then
-        if [ -n "$pinned_commit" ]; then
-          cur_sha="$(git -C "$dst_opt" rev-parse HEAD 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
-          if [ "$cur_sha" = "$pinned_commit" ]; then
-            echo "[已确认] 选装插件 $pid 已安装且匹配锁定版本 (${pinned_ref:-${pinned_commit:0:8}}): $dst_opt"
-          else
-            echo "[已确认] 选装插件 $pid 已存在仓库（当前 ${cur_sha:0:8}，目录清单锁定 ${pinned_commit:0:8}，保持本地不动）: $dst_opt"
-          fi
-        elif git -C "$dst_opt" pull --ff-only >/dev/null 2>&1; then
-          echo "[已确认] 选装插件 $pid 已更新: $dst_opt"
-        else
-          echo "[已失败] 选装插件 $pid 更新失败: $dst_opt"
-          HAD_FAILURE=1
-        fi
-      elif [ -d "$dst_opt" ]; then
-        if is_valid_plugin_dir "$dst_opt"; then
-          echo "[已跳过] 选装插件 $pid: 目标已存在且含合法 plugin.json（保持不动）: $dst_opt"
-        else
-          echo "[已失败] 选装插件 $pid: 目标目录已存在但既非 Git 仓库也不含合法 plugin.json: $dst_opt"
-          HAD_FAILURE=1
-        fi
-      else
-        clone_ok=0
-        if [ -n "$pinned_ref" ]; then
-          git ${GIT_SSL_ARGS[@]+"${GIT_SSL_ARGS[@]}"} clone --branch "$pinned_ref" --depth 1 "${MIRROR_PREFIX}${repo}" "$dst_opt" >/dev/null 2>&1 && clone_ok=1
-        else
-          git ${GIT_SSL_ARGS[@]+"${GIT_SSL_ARGS[@]}"} clone --filter=blob:none --single-branch "${MIRROR_PREFIX}${repo}" "$dst_opt" >/dev/null 2>&1 && clone_ok=1
-        fi
-        if [ "$clone_ok" -eq 1 ] && is_valid_plugin_dir "$dst_opt"; then
-          if [ -n "$pinned_commit" ]; then
-            cur_sha="$(git -C "$dst_opt" rev-parse HEAD 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
-            if [ "$cur_sha" = "$pinned_commit" ]; then
-              [ -n "$MIRROR_PREFIX" ] && git -C "$dst_opt" remote set-url origin "$repo" >/dev/null 2>&1 || true
-              echo "[已确认] 选装插件 $pid 已安装并校验通过 (${pinned_ref:-${cur_sha:0:8}}): $dst_opt"
-            else
-              safe_remove_target "$dst_opt"
-              echo "[已失败] 选装插件 $pid 提交 SHA 校验不一致（期望 ${pinned_commit:0:8}，实得 ${cur_sha:0:8}），已清理残留目录"
-              HAD_FAILURE=1
-            fi
-          else
-            [ -n "$MIRROR_PREFIX" ] && git -C "$dst_opt" remote set-url origin "$repo" >/dev/null 2>&1 || true
-            echo "[已确认] 选装插件 $pid 已安装: $dst_opt"
-          fi
-        else
-          safe_remove_target "$dst_opt"
-          echo "[已失败] 选装插件 $pid 拉取失败并已清理残留目录（可尝试 --mirror gh-proxy）"
-          HAD_FAILURE=1
-        fi
-      fi
-    done
-  fi
-fi
-
 echo ""
 if [ "$HAD_FAILURE" -ne 0 ]; then
   echo "=== 安装完成（存在失败项，请检查上方 [已失败] 记录） ==="
 else
   echo "=== 安装完成 ==="
 fi
-if [ "$HAS_ANTIGRAVITY" -eq 1 ]; then
-  echo "  1) Antigravity 内置面板：打开右侧栏 '+' -> '插件选装'，或在对话输入「打开插件选装管理面板」"
-fi
-echo "  - 通用离线选装页：$REPO_ROOT/plugins-portal/index.html"
-echo "  - 终端命令行选装：$PY_LABEL scripts/open_plugin_selector.py --cli"
 rotate_backups 4
 [ -d "$BACKUP_ROOT" ] && echo "  - 自动备份位置：$BACKUP_ROOT（最多保留最近 4 份）"
-
-if [ "$OPEN_PORTAL" -eq 1 ]; then
-  if command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "$REPO_ROOT/plugins-portal/index.html" >/dev/null 2>&1 || true
-  elif command -v open >/dev/null 2>&1; then
-    open "$REPO_ROOT/plugins-portal/index.html" >/dev/null 2>&1 || true
-  fi
-fi
 
 exit "$HAD_FAILURE"

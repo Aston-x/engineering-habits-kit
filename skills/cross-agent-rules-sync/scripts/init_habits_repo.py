@@ -54,7 +54,7 @@ def main():
                 copied += 1
 
     if args.upgrade_scripts:
-        print(f"\n升级完成：共更新 {copied} 个核心脚本（已跳过 config/rules/preferences/SYMPTOM-INDEX 保护用户定制）。")
+        print(f"\n升级完成：共更新 {copied} 个核心脚本（已跳过 config/rules/SYMPTOM-INDEX 保护用户定制）。")
         print(f"建议执行：python \"{os.path.join(dest, 'scripts', 'selftest.py')}\" && python \"{os.path.join(dest, 'scripts', 'health_check.py')}\" --strict")
         return 0
 
@@ -68,7 +68,7 @@ def main():
 
     print(f"\n完成：共写入 {copied} 个文件。")
     print("下一步：")
-    print(f"  1) 复制 {os.path.join(dest, 'config.example.json')} 为 config.json 并填入本机路径（如启用个人偏好，再复制 preferences.example.md 为 preferences.md 并设 include_preferences=true）；")
+    print(f"  1) 复制 {os.path.join(dest, 'config.example.json')} 为 config.json 并填入本机路径；")
     print(f"  2) 运行 python \"{os.path.join(dest, 'scripts', 'selftest.py')}\" 验证工具链；")
     print(f"  3) 运行 python \"{os.path.join(dest, 'scripts', 'sync.py')}\" --canary 先做金丝雀同步验证，确认无误再跑全量 sync.py；")
     print(f"  4) 运行 python \"{os.path.join(dest, 'scripts', 'health_check.py')}\" 检查编码、行预算、红线哈希与症状锚点。")

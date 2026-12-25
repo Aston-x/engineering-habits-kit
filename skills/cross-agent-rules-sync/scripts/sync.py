@@ -98,15 +98,6 @@ def _load_snippet(root, cfg):
     if not os.path.isfile(sp):
         sys.exit(f"[错误] 缺少核心底线源: {sp}")
     raw = _read_utf8(sp).strip()
-    if cfg.get("include_preferences"):
-        pref = os.path.join(root, "preferences.md")
-        if os.path.isfile(pref):
-            pref_body = _read_utf8(pref).strip()
-            if pref_body:
-                if MARKER_TAIL in raw:
-                    raw = raw.replace(MARKER_TAIL, "\n" + pref_body + "\n" + MARKER_TAIL, 1)
-                else:
-                    raw = raw + "\n\n" + pref_body
     return raw
 
 
@@ -571,7 +562,7 @@ def cmd_restore(root, cfg):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.1 单一源同步器")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.2 单一源同步器")
     parser.add_argument("--root", default=DEFAULT_ROOT, help="规则根目录")
     parser.add_argument("--check", action="store_true", help="只读检查同步与路由状态")
     parser.add_argument("--audit", action="store_true", help="运行引用审计")

@@ -12,16 +12,6 @@
       "skillDir": ".agents/skills"
     },
     {
-      "id": "claude-code",
-      "name": "Claude Code",
-      "probePaths": [".claude/CLAUDE.md", ".claude/settings.json"],
-      "probeCmds": ["claude"],
-      "probeNonEmptyDir": "",
-      "ruleKind": "marker",
-      "rulePath": ".claude/CLAUDE.md",
-      "skillDir": ".claude/skills"
-    },
-    {
       "id": "codex",
       "name": "Codex",
       "probePaths": [".codex/config.toml", ".codex/AGENTS.md"],

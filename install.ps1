@@ -3,22 +3,17 @@
     工程纪律与排障技能套件 —— Windows 自动安装器
 .DESCRIPTION
     读取根目录 agents-map.json，仅按真实标志文件、可执行命令或非空配置目录探测目标 Agent，
-    默认先备份再写入通用常驻规则与全部 Skill。未检测到 Antigravity 时不会创建 .gemini 目录。
-    兼容单横线 PowerShell 参数（-DryRun）与双横线参数（--dry-run）。
+    默认先备份再写入通用常驻规则与全部 Skill。兼容单横线 PowerShell 参数（-DryRun）与双横线参数（--dry-run）。
 #>
 [CmdletBinding()]
 param(
-    [switch]$Interactive,
     [switch]$Elevate,
     [switch]$NoElevate,
     [switch]$DryRun,
     [string]$LogFile = "",
-    [string]$Mirror = "direct",
-    [string[]]$Plugins = @(),
     [string[]]$Agents = @("auto"),
     [string]$HomeOverride = "",
     [switch]$KeepSyncManaged,
-    [switch]$OpenPortal,
     [switch]$Help,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$RawExtraArgs = @()
@@ -30,7 +25,7 @@ try {
     $OutputEncoding = [System.Text.Encoding]::UTF8
 } catch {}
 
-# 兼容通过 install.bat 原样透传的双横线 GNU 风格参数（如 --dry-run / --plugins a,b）
+# 兼容通过 install.bat 原样透传的双横线 GNU 风格参数（如 --dry-run / --agents codex,opencode）
 if ($RawExtraArgs -and $RawExtraArgs.Count -gt 0) {
     $i = 0
     while ($i -lt $RawExtraArgs.Count) {
@@ -42,17 +37,7 @@ if ($RawExtraArgs -and $RawExtraArgs.Count -gt 0) {
             "--dry-run"     { $DryRun = $true; $i++; continue }
             "--elevate"     { $Elevate = $true; $i++; continue }
             "--no-elevate"  { $NoElevate = $true; $i++; continue }
-            "--interactive" { $Interactive = $true; $i++; continue }
-            "--open-portal" { $OpenPortal = $true; $i++; continue }
             "--keep-sync-managed" { $KeepSyncManaged = $true; $i++; continue }
-            "--mirror" {
-                if ($i + 1 -ge $RawExtraArgs.Count) { throw "参数 --mirror 缺少取值（direct|gh-proxy|ghproxy-net）" }
-                $Mirror = [string]$RawExtraArgs[$i + 1]; $i += 2; continue
-            }
-            "--plugins" {
-                if ($i + 1 -ge $RawExtraArgs.Count) { throw "参数 --plugins 缺少取值" }
-                $Plugins += [string]$RawExtraArgs[$i + 1]; $i += 2; continue
-            }
             "--agents" {
                 if ($i + 1 -ge $RawExtraArgs.Count) { throw "参数 --agents 缺少取值" }
                 $Agents = @([string]$RawExtraArgs[$i + 1]); $i += 2; continue
@@ -80,11 +65,7 @@ if ($Help) {
 
 常用参数（兼容 --xxx 与 -Xxx）：
   -DryRun / --dry-run                       仅预览探测结果与拟写入路径，不修改文件且不提权
-  -Mirror / --mirror direct|gh-proxy|ghproxy-net
-  -Plugins / --plugins agy-fast,usage-monitor
-  -Agents / --agents auto|all|antigravity,doubao
-  -Interactive / --interactive              进入交互挑选模式（仅 Antigravity 命中时）
-  -OpenPortal / --open-portal               安装后打开离线选装插件页
+  -Agents / --agents auto|all|codex,...     指定目标 Agent（默认 auto，规则见 agents-map.json）
   -HomeOverride / --home <路径>             覆盖默认目标用户主目录
   -KeepSyncManaged / --keep-sync-managed    保留外部 sync.py 托管块不覆盖（默认扫出所有旧规则并完全覆盖）
   -Elevate / --elevate                      显式请求管理员提权安装（默认当前用户态安装）
@@ -115,11 +96,8 @@ $IsAdmin = Test-IsAdmin
 if ($Elevate -and -not $IsAdmin -and -not $NoElevate -and -not $DryRun -and -not $LogFile) {
     $tempLog = Join-Path $env:TEMP ("habits_install_" + [Guid]::NewGuid().ToString("N") + ".log")
     $effectiveHome = if ($HomeOverride) { $HomeOverride } else { $env:USERPROFILE }
-    $elevArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Quote-Arg $MyInvocation.MyCommand.Path), "-LogFile", (Quote-Arg $tempLog), "-Mirror", (Quote-Arg $Mirror), "-HomeOverride", (Quote-Arg $effectiveHome))
-    if ($Interactive) { $elevArgs += "-Interactive" }
-    if ($OpenPortal) { $elevArgs += "-OpenPortal" }
+    $elevArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Quote-Arg $MyInvocation.MyCommand.Path), "-LogFile", (Quote-Arg $tempLog), "-HomeOverride", (Quote-Arg $effectiveHome))
     if ($Agents -and $Agents.Count -gt 0) { $elevArgs += @("-Agents", (Quote-Arg ($Agents -join ","))) }
-    if ($Plugins -and $Plugins.Count -gt 0) { $elevArgs += @("-Plugins", (Quote-Arg ($Plugins -join ","))) }
 
     $pwshCmd = Get-Command pwsh.exe -ErrorAction SilentlyContinue
     $elevExe = if ($pwshCmd -and $pwshCmd.Source) { $pwshCmd.Source } else { "powershell.exe" }
@@ -243,19 +221,6 @@ function Invoke-TxRollback {
         }
     }
     $Script:TxActions.Clear()
-}
-
-function Test-ValidPluginDir {
-    param([string]$Dir)
-    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return $false }
-    $manifest = Join-Path $Dir "plugin.json"
-    if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { return $false }
-    try {
-        $obj = Read-Utf8Safe -Path $manifest | ConvertFrom-Json
-        return ($null -ne $obj -and $obj.PSObject.Properties.Name -contains "name" -and -not [string]::IsNullOrWhiteSpace([string]$obj.name))
-    } catch {
-        return $false
-    }
 }
 
 function Remove-TreeNoFollow {
@@ -532,25 +497,19 @@ function Get-AgentDetectionReason {
 
 try {
     # 1. 读源资产与通用 Agent 映射清单
-    $CatalogPath = Join-Path $RepoRoot "plugins-catalog.json"
+    $VersionPath = Join-Path $RepoRoot "VERSION"
     $AgentsMapPath = Join-Path $RepoRoot "agents-map.json"
     $CoreRulePath = Join-Path $RepoRoot "standalone-rules\AGENTS.core.md"
-    $PluginSrc = Join-Path $RepoRoot "antigravity-plugin\engineering-habits-kit"
     $SkillsSrc = Join-Path $RepoRoot "skills"
 
-    if (-not (Test-Path -LiteralPath $CatalogPath)) { throw "缺少 plugins-catalog.json" }
     if (-not (Test-Path -LiteralPath $AgentsMapPath)) { throw "缺少 agents-map.json" }
     if (-not (Test-Path -LiteralPath $CoreRulePath)) { throw "缺少 standalone-rules\AGENTS.core.md" }
 
-    $Catalog = Read-Utf8Safe -Path $CatalogPath | ConvertFrom-Json
-    $ValidMirrors = @($Catalog.mirrors | ForEach-Object { [string]$_.id })
-    if ($ValidMirrors -notcontains $Mirror) {
-        throw ("不支持的 Mirror 值: {0}（可选: {1}）" -f $Mirror, ($ValidMirrors -join "|"))
-    }
+    $AppVer = if (Test-Path -LiteralPath $VersionPath) { (Read-Utf8Safe -Path $VersionPath).Trim() } else { "2.1.2" }
     $AgentsMap = Read-Utf8Safe -Path $AgentsMapPath | ConvertFrom-Json
     $CoreRuleText = Read-Utf8Safe -Path $CoreRulePath
 
-    Write-Log ("=== 工程纪律与排障技能套件安装报告 (v{0}) ===" -f $Catalog.version)
+    Write-Log ("=== 工程纪律与排障技能套件安装报告 (v{0}) ===" -f $AppVer)
     Write-Log ("模式: {0} | 权限: {1} | 目标主目录: {2}" -f ($(if ($DryRun) { "DryRun 只读预览" } else { "执行安装" }), $(if ($IsAdmin) { "管理员提权模式" } else { "当前用户模式" }), $TargetHome))
 
     # 2. 按 agents-map.json 严格探测（空目录不会误判，不保底写入 .gemini）
@@ -600,8 +559,6 @@ try {
         }
     }
 
-    $ShouldInstallAntigravityPlugin = @($TargetAgents | Where-Object { $_.Id -eq "antigravity" }).Count -gt 0
-
     if ($DryRun) {
         $CommonSkillsDir = Join-Path $TargetHome ".agents\skills"
         Write-Log ("[预览] 将同步通用技能目录: {0}" -f $CommonSkillsDir)
@@ -610,7 +567,7 @@ try {
             if (Test-Path -LiteralPath $a.RulePath -PathType Leaf) {
                 $oldTxt = Read-Utf8Safe -Path $a.RulePath
                 if ($oldTxt -match $ManagedMarkerRegex) {
-                    $actLbl = if ($KeepSyncManaged) { "跳过（-KeepSyncManaged）" } elseif ($a.Id -eq "antigravity" -and $ShouldInstallAntigravityPlugin) { "拟剥离旧规则避免与插件双重注入" } else { "拟剥离所有旧规则块并覆盖写入唯一新块" }
+                    $actLbl = if ($KeepSyncManaged) { "跳过（-KeepSyncManaged）" } else { "拟剥离所有旧规则块并覆盖写入唯一新块" }
                     Write-Log ("[预览·旧规则] {0}: {1}" -f $actLbl, $a.RulePath)
                 }
             }
@@ -618,14 +575,6 @@ try {
                 $why = if ($leg.ByName -and $leg.ByMarker) { "旧文件名+旧标记" } elseif ($leg.ByMarker) { "旧规则标记" } else { "旧规则文件名" }
                 Write-Log ("[预览·拟清理旧规则文件] ({0}) {1}" -f $why, $leg.Path)
             }
-        }
-        if ($ShouldInstallAntigravityPlugin) {
-            Write-Log ("[预览] 将部署 Antigravity 本体插件: {0}" -f (Join-Path $TargetHome ".gemini\config\plugins\engineering-habits-kit"))
-        } else {
-            Write-Log "[预览] 未命中 Antigravity，跳过创建 .gemini\config\plugins\ 目录"
-        }
-        if ($Plugins -and $Plugins.Count -gt 0) {
-            Write-Log ("[预览] 选装插件参数: {0}（镜像: {1}）" -f (($Plugins -join ",")), $Mirror)
         }
         Flush-And-Exit 0
     }
@@ -658,45 +607,7 @@ try {
         Write-Log ("[{0}] 技能集 ({1} 个): {2}" -f ($(if ($okAll) { "已确认" } else { "已失败" }), $SkillFolders.Count, $sd))
     }
 
-    # 4. 仅在目标包含 Antigravity 时部署本体插件（从单一源实时组装）
-    if ($ShouldInstallAntigravityPlugin) {
-        $PluginDst = Join-Path $TargetHome ".gemini\config\plugins\engineering-habits-kit"
-        Copy-DirClean -Src $PluginSrc -Dst $PluginDst -RecordTx
-        Copy-DirClean -Src $SkillsSrc -Dst (Join-Path $PluginDst "skills")
-        [System.IO.Directory]::CreateDirectory((Join-Path $PluginDst "mcp")) | Out-Null
-        [System.IO.File]::Copy((Join-Path $RepoRoot "mcp\server.mjs"), (Join-Path $PluginDst "mcp\server.mjs"), $true)
-        [System.IO.Directory]::CreateDirectory((Join-Path $PluginDst "assets")) | Out-Null
-        [System.IO.File]::Copy($CatalogPath, (Join-Path $PluginDst "assets\plugins-catalog.json"), $true)
-        [System.IO.File]::Copy($AgentsMapPath, (Join-Path $PluginDst "assets\agents-map.json"), $true)
-
-        $NodeBin = Resolve-NodePath
-        $McpCfgPath = Join-Path $PluginDst "mcp_config.json"
-        if ($NodeBin) {
-            $mcpObj = @{
-                mcpServers = @{
-                    panel = @{
-                        command = $NodeBin
-                        args = @('${PLUGIN_ROOT}/mcp/server.mjs')
-                    }
-                }
-            }
-            $mcpJson = $mcpObj | ConvertTo-Json -Depth 5
-            Write-Utf8NoBomLf -Path $McpCfgPath -Text ($mcpJson + "`n")
-        }
-
-        $VerifyPluginOk = (Test-ValidPluginDir -Dir $PluginDst) `
-            -and (Test-Path -LiteralPath (Join-Path $PluginDst "mcp\server.mjs")) `
-            -and (Test-Path -LiteralPath (Join-Path $PluginDst "assets\plugins-catalog.json")) `
-            -and (Test-Path -LiteralPath (Join-Path $PluginDst "assets\agents-map.json")) `
-            -and (Test-Path -LiteralPath (Join-Path $PluginDst "assets\plugins-panel.html")) `
-            -and (Test-Path -LiteralPath (Join-Path $PluginDst "skills\cross-agent-rules-sync\SKILL.md"))
-        if (-not $VerifyPluginOk) { $Script:HadFailure = $true }
-        Write-Log ("[{0}] 本体必装插件: {1} (Node={2})" -f ($(if ($VerifyPluginOk) { "已确认" } else { "已失败" }), $PluginDst, $(if ($NodeBin) { $NodeBin } else { "未检测到Node.js，弹窗需安装Node20+" })))
-    } else {
-        Write-Log "[已跳过] 未命中 Antigravity，跳过部署 .gemini\config\plugins\engineering-habits-kit"
-    }
-
-    # 5. 清理同目录旧规则并落实目标 Agent 常驻规则（默认扫出所有旧规则并完全覆盖，消除双份冲突）
+    # 4. 清理同目录旧规则并落实目标 Agent 常驻规则（所有客户端一视同仁）
     foreach ($a in $TargetAgents) {
         # 5.1 先清理同目录下已知旧规则文件或含旧托管标记的并行规则文件
         foreach ($leg in (Find-LegacySiblingFiles -RulePath $a.RulePath)) {
@@ -710,24 +621,6 @@ try {
             }
         }
 
-        # 5.2 Antigravity 已通过本体插件 rules/AGENTS.md 注入常驻底线；若全局 GEMINI.md 存在旧规则，必须剥离避免双份并存
-        if ($a.Id -eq "antigravity" -and $ShouldInstallAntigravityPlugin) {
-            if (-not (Test-Path -LiteralPath $a.RulePath)) {
-                Write-Log ("[已跳过] Antigravity 全局 GEMINI.md（已由本体插件 rules/AGENTS.md 注入常驻底线，避免双重占用上下文）: {0}" -f $a.RulePath)
-            } else {
-                $gst = Clear-LegacyFile -Path $a.RulePath -MoveIfEmptyOnly
-                if ($gst -eq "MOVED_LEGACY") {
-                    Write-Log ("[已清理] Antigravity 全局旧 GEMINI.md（已备份并移出，统一改用插件 rules/AGENTS.md）: {0}" -f $a.RulePath)
-                } elseif ($gst -eq "CLEANED_LEGACY") {
-                    Write-Log ("[已清理] Antigravity 全局 GEMINI.md 旧规则区块（已保留个人内容，避免与插件双重注入）: {0}" -f $a.RulePath)
-                } elseif ($gst -eq "SKIPPED_SYNC") {
-                    Write-Log ("[已跳过] Antigravity 全局 GEMINI.md（-KeepSyncManaged）: {0}" -f $a.RulePath)
-                } else {
-                    Write-Log ("[已跳过] Antigravity 全局 GEMINI.md（未含旧规则标记，保持个人文件不动）: {0}" -f $a.RulePath)
-                }
-            }
-            continue
-        }
         if ($a.RuleKind -eq "standalone") {
             $bakPath = ""
             if (Test-Path -LiteralPath $a.RulePath) {
@@ -762,126 +655,11 @@ try {
     }
     $Script:CoreCommitted = $true
 
-    # 6. 交互挑选或命令行指定的选装插件安装（仅在命中 Antigravity 时写入 .gemini）
-    $ChosenIds = New-Object System.Collections.Generic.List[string]
-    foreach ($pidArg in $Plugins) {
-        foreach ($seg in ($pidArg -split ",")) {
-            $t = $seg.Trim()
-            if ($t) { $ChosenIds.Add($t) | Out-Null }
-        }
-    }
-
-    if ($Interactive -and $ShouldInstallAntigravityPlugin) {
-        Write-Log ""
-        Write-Log "=== 可选装插件交互选择 ==="
-        $gitOpts = @($Catalog.optionalPlugins | Where-Object { $_.installKind -eq "git-plugin" })
-        for ($i = 0; $i -lt $gitOpts.Count; $i++) {
-            Write-Output ("  [{0}] {1} - {2}" -f ($i + 1), $gitOpts[$i].id, $gitOpts[$i].name)
-        }
-        $ans = Read-Host "输入要额外安装的编号（逗号分隔，直接回车跳过）"
-        if ($ans) {
-            foreach ($part in ($ans -split ",")) {
-                $idx = 0
-                if ([int]::TryParse($part.Trim(), [ref]$idx) -and $idx -ge 1 -and $idx -le $gitOpts.Count) {
-                    $ChosenIds.Add($gitOpts[$idx - 1].id) | Out-Null
-                }
-            }
-        }
-    }
-
-    if ($ChosenIds.Count -gt 0) {
-        if (-not $ShouldInstallAntigravityPlugin) {
-            Write-Log "[已跳过] 未命中 Antigravity，跳过向 .gemini\config\plugins\ 安装选装插件（可用 -Agents antigravity 显式启用）"
-        } else {
-            $mirrorPrefix = ""
-            foreach ($m in $Catalog.mirrors) {
-                if ($m.id -eq $Mirror) { $mirrorPrefix = $m.prefix }
-            }
-            $pluginsBase = Join-Path $TargetHome ".gemini\config\plugins"
-            [System.IO.Directory]::CreateDirectory($pluginsBase) | Out-Null
-            foreach ($cid in ($ChosenIds | Select-Object -Unique)) {
-                $spec = $Catalog.optionalPlugins | Where-Object { $_.id -eq $cid } | Select-Object -First 1
-                if (-not $spec -or $spec.installKind -ne "git-plugin") {
-                    Write-Log ("[已跳过] {0}: 非可自动 Git 拉取的选装项（请在插件选装页面查看引导）" -f $cid)
-                    continue
-                }
-                $dstOpt = Join-Path $pluginsBase $spec.pluginDirName
-                $cloneUrl = $mirrorPrefix + $spec.repoUrl
-                $pinnedRef = if ($spec.PSObject.Properties.Name -contains "ref" -and $spec.ref) { [string]$spec.ref } else { "" }
-                $pinnedCommit = if ($spec.PSObject.Properties.Name -contains "commit" -and $spec.commit -match '^[0-9a-fA-F]{40}$') { ([string]$spec.commit).ToLowerInvariant() } else { "" }
-                if (Test-Path -LiteralPath (Join-Path $dstOpt ".git")) {
-                    if ($pinnedCommit) {
-                        $curShaOut = & git.exe -C $dstOpt rev-parse HEAD 2>&1
-                        $curSha = if ($LASTEXITCODE -eq 0) { (($curShaOut -join "").Trim()).ToLowerInvariant() } else { "" }
-                        if ($curSha -eq $pinnedCommit) {
-                            Write-Log ("[已确认] 选装插件 {0} 已安装且匹配锁定版本 ({1}): {2}" -f $cid, ($(if ($pinnedRef) { $pinnedRef } else { $pinnedCommit.Substring(0, 8) })), $dstOpt)
-                        } else {
-                            Write-Log ("[已确认] 选装插件 {0} 已存在仓库（当前 {1}，目录清单锁定 {2}，保持本地不动）: {3}" -f $cid, ($(if ($curSha) { $curSha.Substring(0, 8) } else { "未知" })), $pinnedCommit.Substring(0, 8), $dstOpt)
-                        }
-                    } else {
-                        $outGit = & git.exe -C $dstOpt pull --ff-only 2>&1
-                        if ($LASTEXITCODE -eq 0) {
-                            Write-Log ("[已确认] 选装插件 {0} 已更新: {1}" -f $cid, $dstOpt)
-                        } else {
-                            $Script:HadFailure = $true
-                            Write-Log ("[已失败] 选装插件 {0} 更新失败 (rc={1}): {2}" -f $cid, $LASTEXITCODE, (($outGit -join " ").Trim()))
-                        }
-                    }
-                } elseif (Test-Path -LiteralPath $dstOpt) {
-                    if (Test-ValidPluginDir -Dir $dstOpt) {
-                        Write-Log ("[已跳过] 选装插件 {0}: 目标已存在且含合法 plugin.json（保持不动）: {1}" -f $cid, $dstOpt)
-                    } else {
-                        $Script:HadFailure = $true
-                        Write-Log ("[已失败] 选装插件 {0}: 目标目录已存在但既非 Git 仓库也不含合法 plugin.json，请先清理后再装: {1}" -f $cid, $dstOpt)
-                    }
-                } else {
-                    if ($pinnedRef) {
-                        $outGit = & git.exe -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone --branch $pinnedRef --depth 1 $cloneUrl $dstOpt 2>&1
-                    } else {
-                        $outGit = & git.exe -c http.sslBackend=openssl -c http.version=HTTP/1.1 clone --filter=blob:none --single-branch $cloneUrl $dstOpt 2>&1
-                    }
-                    if ($LASTEXITCODE -ne 0 -or -not (Test-ValidPluginDir -Dir $dstOpt)) {
-                        Remove-TreeNoFollow -Path $dstOpt
-                        $Script:HadFailure = $true
-                        Write-Log ("[已失败] 选装插件 {0} 拉取失败并已清理残留目录 (rc={1}): {2}" -f $cid, $LASTEXITCODE, (($outGit -join " ").Trim()))
-                    } elseif ($pinnedCommit) {
-                        $curShaOut = & git.exe -C $dstOpt rev-parse HEAD 2>&1
-                        $curSha = if ($LASTEXITCODE -eq 0) { (($curShaOut -join "").Trim()).ToLowerInvariant() } else { "" }
-                        if ($curSha -ne $pinnedCommit) {
-                            Remove-TreeNoFollow -Path $dstOpt
-                            $Script:HadFailure = $true
-                            Write-Log ("[已失败] 选装插件 {0} 提交 SHA 校验不一致（期望 {1}，实得 {2}），已清理残留目录" -f $cid, $pinnedCommit.Substring(0, 8), ($(if ($curSha) { $curSha.Substring(0, 8) } else { "空" })))
-                        } else {
-                            if ($mirrorPrefix) { & git.exe -C $dstOpt remote set-url origin $spec.repoUrl 2>&1 | Out-Null }
-                            Write-Log ("[已确认] 选装插件 {0} 已安装并校验通过 ({1}): {2}" -f $cid, ($(if ($pinnedRef) { $pinnedRef } else { $curSha.Substring(0, 8) })), $dstOpt)
-                        }
-                    } else {
-                        if ($mirrorPrefix) { & git.exe -C $dstOpt remote set-url origin $spec.repoUrl 2>&1 | Out-Null }
-                        Write-Log ("[已确认] 选装插件 {0} 已安装: {1}" -f $cid, $dstOpt)
-                    }
-                }
-            }
-        }
-    }
-
-    # 7. 收尾提示后续选装面板入口
     Write-Log ""
     Write-Log ($(if ($Script:HadFailure) { "=== 安装完成（存在失败项，请检查上方 [已失败] 记录） ===" } else { "=== 安装完成 ===" }))
-    if ($ShouldInstallAntigravityPlugin) {
-        Write-Log "  1) Antigravity 内置面板：打开右侧栏 '+' -> '插件选装'，或在对话输入「打开插件选装管理面板」"
-    }
-    Write-Log ("  - 通用离线选装页：{0}" -f (Join-Path $RepoRoot "plugins-portal\index.html"))
-    Write-Log "  - 终端命令行选装：python scripts\open_plugin_selector.py --cli"
     Rotate-Backups -Keep 4
     if (Test-Path -LiteralPath $BackupRoot) {
         Write-Log ("  - 自动备份位置：{0}（最多保留最近 4 份）" -f $BackupRoot)
-    }
-
-    if ($OpenPortal) {
-        $portal = Join-Path $RepoRoot "plugins-portal\index.html"
-        if (Test-Path -LiteralPath $portal) {
-            Start-Process -FilePath $portal
-        }
     }
 
     Flush-And-Exit $(if ($Script:HadFailure) { 1 } else { 0 })

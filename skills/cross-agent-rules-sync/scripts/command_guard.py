@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""跨宿主运行时命令与路径硬门禁守卫（command_guard.py · v2.1.1）。
+"""跨宿主运行时命令与路径硬门禁守卫（command_guard.py · v2.1.2）。
 
 职责：
-  1. 同时解析内置 run_command / write_file / edit_file、Claude Code Bash/Write/Edit 与 MCP 批量工具
+  1. 同时解析内置 run_command / write_file / edit_file、通用 Bash/Write/Edit 与 MCP 批量工具
      （mcp_agy-fast_fast_run_checks / mcp_agy-fast_fast_apply_edits / call_mcp_tool）。
   2. 按复合分隔符（; | && || 换行）及 shell -c 嵌套命令拆段，执行三级判定：
      - deny（硬拒线）：根/主目录/系统目录/密钥目录递归删除、默认分支强推、整盘擦除、
@@ -12,7 +12,7 @@
        动态执行（iex/-EncodedCommand/拉脚本执行）、受控目录写入（由适配器 policy 传入）。
      - allow：常规安全命令、不含 .. 的临时构建目录清理及常规路径写入。
   3. stdin 模式遵循 fail-closed：空输入、非法 JSON、顶层非对象或内部异常一律返回
-     {"decision": "deny", "reason": "..."}（exit 0，满足 Antigravity PreToolUse 阻断契约）。
+     {"decision": "deny", "reason": "..."}（exit 0，满足 PreToolUse 阻断契约）。
      --check-cmd / --check-path 单测退出码保持 allow=0 / force_ask=1 / deny=2。
 """
 
@@ -713,7 +713,7 @@ def evaluate_payload(payload: dict, win_shell_rules: bool = True, ask_mode: str 
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.1 命令与路径硬门禁守卫")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.2 命令与路径硬门禁守卫")
     parser.add_argument("--no-win-shell", action="store_true", help="关闭 Windows PowerShell 专有别名/全路径拦截")
     parser.add_argument("--ask-mode", choices=("force_ask", "ask", "deny"), default="force_ask", help="需授权操作返回决策")
     parser.add_argument("--check-cmd", default="", help="命令行直接单测一条命令字符串")

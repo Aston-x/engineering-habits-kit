@@ -87,7 +87,7 @@ def _default_sources(root, cfg):
         srcs.extend(sorted(glob.glob(os.path.join(rules_dir, "*.md"))))
     for name in (
         "core_rules_snippet.md", "SYMPTOM-INDEX.md", "INDEX-DIGEST.md",
-        "README.md", "preferences.md", "preferences.example.md", "HANDOFF.template.md",
+        "README.md", "HANDOFF.template.md",
     ):
         p = os.path.join(root, name)
         if os.path.isfile(p):

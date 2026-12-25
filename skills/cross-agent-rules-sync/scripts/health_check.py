@@ -76,7 +76,7 @@ def check_encoding_and_budgets(root: Path, cfg: dict):
     targets = sorted((root / "rules").glob("*.md")) if (root / "rules").is_dir() else []
     for name in (
         "core_rules_snippet.md", "SYMPTOM-INDEX.md", "README.md",
-        "preferences.md", "preferences.example.md", "HANDOFF.template.md",
+        "HANDOFF.template.md",
     ):
         p = root / name
         if p.is_file():
@@ -118,12 +118,6 @@ def check_encoding_and_budgets(root: Path, cfg: dict):
         elif fp.parent.name == "rules" and line_count > mod_max:
             warnings.append(f"[预算] {rel} 为 {line_count} 行 > {mod_max} 行")
 
-    if cfg.get("include_preferences") and (root / "core_rules_snippet.md").is_file() and (root / "preferences.md").is_file():
-        s_lines = len((root / "core_rules_snippet.md").read_text(encoding="utf-8").strip().splitlines())
-        p_lines = len((root / "preferences.md").read_text(encoding="utf-8").strip().splitlines())
-        merged_lines = s_lines + (p_lines + 1 if p_lines else 0)
-        if merged_lines > snip_max:
-            warnings.append(f"[预算] 常驻底线+偏好合并后为 {merged_lines} 行 > {snip_max} 行")
     return errors, warnings, len(targets)
 
 
@@ -151,15 +145,6 @@ def check_entrypoints(root: Path, cfg: dict):
     if not snip_p.is_file():
         return ["[缺失] core_rules_snippet.md"], ""
     raw_snip = snip_p.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
-    if cfg.get("include_preferences"):
-        pref_p = root / "preferences.md"
-        if pref_p.is_file():
-            pref_body = pref_p.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
-            tail = "<!-- CORE-RULES-SYNC-END -->"
-            if pref_body and tail in raw_snip:
-                raw_snip = raw_snip.replace(tail, "\n" + pref_body + "\n" + tail, 1)
-            elif pref_body:
-                raw_snip = raw_snip + "\n\n" + pref_body
     snip_norm = _norm_ws(raw_snip)
     snip_sha = _sha16(snip_norm)
 
@@ -263,7 +248,7 @@ def check_dsh_guard(root: Path, cfg: dict):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.1 健康体检器")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.2 健康体检器")
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="规则根目录")
     parser.add_argument("--distill", action="store_true", help="同时执行 fail-closed 脱敏门禁（仅扫外发产物目录）")
     parser.add_argument("--distill-target", default="", help="外发脱敏产物目录/压缩包（覆盖 config.json distill_target；留空则查 <root>/distilled）")

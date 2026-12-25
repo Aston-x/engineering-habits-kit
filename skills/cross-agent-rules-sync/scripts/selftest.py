@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""engineering-habits-kit v2.1.1 全量自动化回归测试（纯 stdlib，临时目录自回收净增量为 0）。"""
+"""engineering-habits-kit v2.1.2 全量自动化回归测试（纯 stdlib，临时目录自回收净增量为 0）。"""
 
 import atexit
 import json
@@ -99,7 +99,7 @@ def test_distill_fail_closed():
     assert distill_check._is_scannable_name("server.key") and distill_check._is_scannable_name("id_rsa")
 
     # 5. 自扫纯通用骨架文件与目录必须 CLEAN（排除本机私有 config.json / summaries / 生成物）
-    for rel in ("README.md", "core_rules_snippet.md", "SYMPTOM-INDEX.md", "preferences.example.md", "HANDOFF.template.md", "rules/topic.example.md", "evals", "archive"):
+    for rel in ("README.md", "core_rules_snippet.md", "SYMPTOM-INDEX.md", "HANDOFF.template.md", "rules/topic.example.md", "evals", "archive"):
         target = ROOT / rel
         if target.exists():
             st, info = distill_check.scan_target(str(target))
@@ -320,7 +320,7 @@ def test_command_guard():
     assert command_guard.check_command("rm --recursive some_dir", win_shell_rules=True)[0] == "force_ask"
     assert command_guard.check_command("C:" + _bs + "Python" + _bs + "python.exe -V", win_shell_rules=True)[0] == "allow"
     assert command_guard.check_command("rm -rf C:" + _bs + "Users" + _bs + "alice" + _bs + "proj" + _bs + "node_modules", win_shell_rules=True)[0] == "allow"
-    # 加载共享回归夹具（evals/guard_fixtures.json）校验命令/嵌套 -c/路径守卫/MCP/Claude Code/stdin fail-closed
+    # 加载共享回归夹具（evals/guard_fixtures.json）校验命令/嵌套 -c/路径守卫/MCP/通用工具载荷/stdin fail-closed
     fix_path = ROOT / "evals" / "guard_fixtures.json"
     if fix_path.is_file():
         fix_data = json.loads(fix_path.read_text(encoding="utf-8"))
