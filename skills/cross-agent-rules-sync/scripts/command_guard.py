@@ -18,6 +18,7 @@
 
 import argparse
 import json
+import ntpath
 import os
 import posixpath
 import re
@@ -452,6 +453,27 @@ def _is_under_posix_root(norm_posix_target: str, posix_root: str) -> bool:
         return False
 
 
+def _is_win_abs(raw: str) -> bool:
+    s = _strip_win_device_prefix(raw)
+    return bool(re.match(r"^(?:[A-Za-z]:[\\/]|\\\\[^\\])", s))
+
+
+def _norm_win_path(raw: str) -> str:
+    s = _strip_ntfs_ads_from_win_path(_clean_raw_path(raw) or str(raw or ""))
+    if not s:
+        return ""
+    return ntpath.normpath(s.replace("/", "\\")).lower()
+
+
+def _is_under_win_root(norm_win_target: str, norm_win_root: str) -> bool:
+    if not norm_win_target or not norm_win_root:
+        return False
+    try:
+        return ntpath.commonpath([norm_win_target, norm_win_root]) == norm_win_root
+    except ValueError:
+        return False
+
+
 def _clean_seg_name(seg: str) -> str:
     return seg.split(":", 1)[0].rstrip(". ").lower()
 
@@ -502,30 +524,48 @@ def check_path(target_path: str, cwd: str = "", policy: dict = None):
     else:
         p_segs = [_clean_seg_name(s) for s in re.split(r"[\\/]+", raw) if s]
 
-    norm_t = _norm_abs_path(raw, cwd=cwd)
-    if norm_t:
+    win_cross = (os.name != "nt") and _is_win_abs(raw)
+    win_norm = _norm_win_path(raw) if win_cross else ""
+    norm_t = "" if win_cross else _norm_abs_path(raw, cwd=cwd)
+    if win_cross and win_norm:
+        drive_t, tail_t = ntpath.splitdrive(win_norm)
+        t_segs = [_clean_seg_name(s) for s in re.split(r"[\\/]+", tail_t if drive_t else win_norm) if s]
+    elif norm_t:
         drive_t, tail_t = os.path.splitdrive(norm_t)
         t_segs = [_clean_seg_name(s) for s in re.split(r"[\\/]+", tail_t if drive_t else norm_t) if s]
     else:
         t_segs = p_segs
 
     # 2. Windows 系统目录校验 + 内置守卫脚本目录与紧急开关自保禁写
-    drive, _ = os.path.splitdrive(norm_t)
-    if drive:
-        for sub in WIN_SYSTEM_SUBS:
-            sys_root = os.path.normcase(os.path.normpath(os.path.join(drive + os.sep, sub)))
-            if _is_under_root(norm_t, sys_root):
-                deny_reasons.append(f"禁止写入系统目录: {target_path}")
-                break
-    if pol.get("protect_self", True):
+    if win_cross and win_norm:
+        drive, _ = ntpath.splitdrive(win_norm)
+        if drive:
+            for sub in WIN_SYSTEM_SUBS:
+                sys_root = ntpath.normpath(ntpath.join(drive + "\\", sub)).lower()
+                if _is_under_win_root(win_norm, sys_root):
+                    deny_reasons.append(f"禁止写入系统目录: {target_path}")
+                    break
+    else:
+        drive, _ = os.path.splitdrive(norm_t)
+        if drive:
+            for sub in WIN_SYSTEM_SUBS:
+                sys_root = os.path.normcase(os.path.normpath(os.path.join(drive + os.sep, sub)))
+                if _is_under_root(norm_t, sys_root):
+                    deny_reasons.append(f"禁止写入系统目录: {target_path}")
+                    break
+    if norm_t and pol.get("protect_self", True):
         self_dir_norm = _norm_abs_path(_SELF_SCRIPTS_DIR)
         if self_dir_norm and _is_under_root(norm_t, self_dir_norm):
             deny_reasons.append(f"命中守卫脚本目录内置自保硬拒线: {target_path}")
     dis_flag_raw = str(pol.get("disable_flag_path") or "").strip()
     if dis_flag_raw:
-        dis_norm = _norm_abs_path(dis_flag_raw, cwd=cwd)
-        if dis_norm and _is_under_root(norm_t, dis_norm):
-            deny_reasons.append(f"禁止带内写入守卫紧急放行开关: {target_path}")
+        if win_cross and _is_win_abs(dis_flag_raw):
+            if _is_under_win_root(win_norm, _norm_win_path(dis_flag_raw)):
+                deny_reasons.append(f"禁止带内写入守卫紧急放行开关: {target_path}")
+        elif norm_t:
+            dis_norm = _norm_abs_path(dis_flag_raw, cwd=cwd)
+            if dis_norm and _is_under_root(norm_t, dis_norm):
+                deny_reasons.append(f"禁止带内写入守卫紧急放行开关: {target_path}")
 
     # 3. 密钥目录段与私钥文件名硬拒（精确匹配剥离 ADS/尾点后的完整段名）
     all_segs = set(p_segs) | set(t_segs)
@@ -537,20 +577,23 @@ def check_path(target_path: str, cwd: str = "", policy: dict = None):
         deny_reasons.append(f"禁止写入私钥/凭据文件 ({fname}): {target_path}")
 
     # 4. 适配器注入的 deny_roots / ask_roots / allow_roots（全部走 commonpath）
+    def _match_root(root_str: str) -> bool:
+        if win_cross:
+            return _is_win_abs(root_str) and _is_under_win_root(win_norm, _norm_win_path(root_str))
+        nr = _norm_abs_path(root_str)
+        return bool(nr and _is_under_root(norm_t, nr))
+
     for dr in (pol.get("deny_roots") or []):
-        nr = _norm_abs_path(str(dr))
-        if nr and _is_under_root(norm_t, nr):
+        if _match_root(str(dr)):
             deny_reasons.append(f"命中受保护禁写目录 ({dr}): {target_path}")
 
     for ar in (pol.get("ask_roots") or []):
-        nr = _norm_abs_path(str(ar))
-        if nr and _is_under_root(norm_t, nr):
+        if _match_root(str(ar)):
             ask_reasons.append(f"写入受控目录须先获用户授权 ({ar}): {target_path}")
 
-    allow_roots = pol.get("allow_roots") or []
-    if allow_roots and norm_t:
-        norm_allows = [_norm_abs_path(str(r)) for r in allow_roots if str(r).strip()]
-        if norm_allows and not any(_is_under_root(norm_t, nr) for nr in norm_allows):
+    allow_roots = [str(r) for r in (pol.get("allow_roots") or []) if str(r).strip()]
+    if allow_roots and (win_norm if win_cross else norm_t):
+        if not any(_match_root(r) for r in allow_roots):
             ask_reasons.append(f"写入路径超出允许根目录: {target_path}")
 
     if deny_reasons:
