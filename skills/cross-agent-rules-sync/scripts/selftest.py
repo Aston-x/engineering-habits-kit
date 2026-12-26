@@ -29,7 +29,7 @@ _TEMP_DIRS = []
 
 
 def _mk_temp(prefix):
-    p = Path(tempfile.mkdtemp(prefix=prefix))
+    p = Path(tempfile.mkdtemp(prefix=prefix)).resolve()
     _TEMP_DIRS.append(p)
     return p
 
@@ -141,22 +141,29 @@ def test_audit_refs():
         f"环境变量 %LOCALAPPDATA%\\__no_such_ehk_dir_12345__\n",
         encoding="utf-8",
     )
-    os.environ.setdefault("LOCALAPPDATA", str(td))
-    rc = audit_refs.audit(root=str(td), quiet=True)
-    assert rc == 1, f"预期检出死引用返回 1，实得 {rc}"
+    old_localappdata = os.environ.get("LOCALAPPDATA")
+    try:
+        os.environ.setdefault("LOCALAPPDATA", str(td))
+        rc = audit_refs.audit(root=str(td), quiet=True)
+        assert rc == 1, f"预期检出死引用返回 1，实得 {rc}"
 
-    # 2.5 正斜杠 Windows 路径、全大写 %ENV% 与仓库内失效相对路径检出
-    td2 = _mk_temp("ah2_refs2_")
-    rdir2 = td2 / "rules"
-    rdir2.mkdir()
-    (rdir2 / "01-extra.md").write_text(
-        "fwd " + "G:" + "/__no_such_ehk_dir__/a.md\n"
-        + "env %LOCALAPPDATA%/__no_such_ehk_dir_12345__\n"
-        + "rel `rules/no-such-mod.md`\n",
-        encoding="utf-8",
-    )
-    rc2 = audit_refs.audit(root=str(td2), quiet=True)
-    assert rc2 == 1, f"预期检出扩展死引用返回 1，实得 {rc2}"
+        # 2.5 正斜杠 Windows 路径、全大写 %ENV% 与仓库内失效相对路径检出
+        td2 = _mk_temp("ah2_refs2_")
+        rdir2 = td2 / "rules"
+        rdir2.mkdir()
+        (rdir2 / "01-extra.md").write_text(
+            "fwd " + "G:" + "/__no_such_ehk_dir__/a.md\n"
+            + "env %LOCALAPPDATA%/__no_such_ehk_dir_12345__\n"
+            + "rel `rules/no-such-mod.md`\n",
+            encoding="utf-8",
+        )
+        rc2 = audit_refs.audit(root=str(td2), quiet=True)
+        assert rc2 == 1, f"预期检出扩展死引用返回 1，实得 {rc2}"
+    finally:
+        if old_localappdata is None:
+            os.environ.pop("LOCALAPPDATA", None)
+        else:
+            os.environ["LOCALAPPDATA"] = old_localappdata
 
     # 3. 本仓库自身 -> exit 0
     assert audit_refs.audit(root=str(ROOT), quiet=True) == 0
