@@ -403,14 +403,29 @@ def _resolve_real_with_missing_tail(expanded: str) -> str:
                     continue
 
 
+def _clean_raw_path(val) -> str:
+    """校验并清洗路径字符串：非字符串、含空字节或纯空白/纯引号返回空串；正常路径仅剥离外层成对引号。"""
+    if not isinstance(val, str) or "\x00" in val:
+        return ""
+    s = val.strip()
+    if not s or not s.strip("\"' \t\r\n"):
+        return ""
+    while len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        s = s[1:-1].strip()
+    if not s or not s.strip("\"' \t\r\n"):
+        return ""
+    return s
+
+
 def _norm_abs_path(target_path: str, cwd: str = "") -> str:
     """归一化路径并尽可能解析 symlink/junction（兼容 \\?\ 长路径前缀与 NTFS ::$DATA 剥离）。"""
-    raw = _strip_ntfs_ads_from_win_path(str(target_path or "").strip().strip("\"'"))
+    cleaned_target = _clean_raw_path(target_path)
+    raw = _strip_ntfs_ads_from_win_path(cleaned_target)
     if not raw:
         return ""
     expanded = _strip_ntfs_ads_from_win_path(os.path.expandvars(os.path.expanduser(raw)))
     if not os.path.isabs(expanded):
-        base_cwd = _strip_win_device_prefix(str(cwd or "").strip().strip("\"'"))
+        base_cwd = _strip_win_device_prefix(_clean_raw_path(cwd))
         expanded = os.path.join(base_cwd, expanded) if base_cwd else os.path.abspath(expanded)
     resolved = _resolve_real_with_missing_tail(expanded)
     return os.path.normcase(os.path.normpath(resolved))
@@ -451,10 +466,21 @@ def check_path(target_path: str, cwd: str = "", policy: dict = None):
       - protect_self: bool     默认 True，开启守卫脚本自身所在目录自保禁写
       - disable_flag_path: str 可选，禁止带内写入 --disable-flag 指定的紧急开关文件
     """
-    raw_orig = str(target_path or "").strip().strip("\"'")
-    if not raw_orig:
-        return "allow", []
     pol = policy if isinstance(policy, dict) else {}
+    reject_empty = bool(pol.get("reject_empty_path", True))
+    if not isinstance(target_path, str):
+        if reject_empty:
+            return "deny", ["目标路径参数类型非法（须为字符串），按 fail-closed 拦截"]
+        return "allow", []
+    if "\x00" in target_path:
+        return "deny", ["目标路径包含非法空字节 (NUL)，按 fail-closed 拦截"]
+    raw_orig = _clean_raw_path(target_path)
+    if not raw_orig:
+        if reject_empty:
+            return "deny", ["目标路径为空，按 fail-closed 拦截"]
+        return "allow", []
+    if '"' in raw_orig:
+        return "deny", [f"目标路径包含非法双引号字符: {target_path}"]
     deny_reasons = []
     ask_reasons = []
 
@@ -566,24 +592,36 @@ def _unwrap_tool_call(payload: dict):
     """返回 (name, args, cwd, error)。"""
     if not isinstance(payload, dict):
         return "", {}, "", "载荷顶层非 JSON 对象"
+    if "cwd" in payload and payload["cwd"] is not None and not isinstance(payload["cwd"], str):
+        return "", {}, "", "顶层 cwd 字段非字符串"
     raw_tc = payload.get("toolCall")
     if raw_tc is not None and not isinstance(raw_tc, dict):
         return "", {}, "", "toolCall 字段非 JSON 对象"
     raw_ti = payload.get("tool_input")
     if raw_ti is not None and not isinstance(raw_ti, dict):
         return "", {}, "", "tool_input 字段非 JSON 对象"
-    tc = raw_tc if isinstance(raw_tc, dict) else (payload if isinstance(raw_ti, dict) else None)
-    if not isinstance(tc, dict):
+    raw_tn = payload.get("tool_name")
+    if raw_tn is not None and not isinstance(raw_tn, str):
+        return "", {}, "", "tool_name 字段非字符串"
+    if isinstance(raw_tc, dict):
+        raw_name = raw_tc.get("name")
+        if raw_name is not None and not isinstance(raw_name, str):
+            return "", {}, "", "toolCall.name 字段非字符串"
+        name = str(raw_name or raw_tn or "").strip()
+        raw_args = raw_tc.get("args") if "args" in raw_tc else raw_ti
+    elif isinstance(raw_ti, dict) or (isinstance(raw_tn, str) and raw_tn.strip()):
+        name = str(raw_tn or "").strip()
+        raw_args = raw_ti
+    else:
         return "", {}, "", None
-    name = str(tc.get("name") or payload.get("tool_name") or "")
-    raw_args = tc.get("args") if "args" in tc else payload.get("tool_input")
     if raw_args is None:
         args = {}
     elif isinstance(raw_args, dict):
         args = raw_args
     else:
         return name, {}, "", "工具参数非 JSON 对象"
-    cwd = str(payload.get("cwd") or args.get("cwd") or "")
+    arg_cwd = args.get("cwd") if isinstance(args.get("cwd"), str) else ""
+    cwd = str(payload.get("cwd") or arg_cwd or "")
     return name, args, cwd, None
 
 
@@ -596,7 +634,8 @@ def extract_commands_from_payload(payload: dict):
         cmd = args.get("CommandLine") or args.get("command") or ""
         return [cmd] if isinstance(cmd, str) and cmd.strip() else []
 
-    if name == "mcp_agy-fast_fast_run_checks" or (name == "call_mcp_tool" and args.get("ToolName") == "run_checks"):
+    mcp_tname = str(args.get("ToolName") or "").strip() if name == "call_mcp_tool" else ""
+    if name == "mcp_agy-fast_fast_run_checks" or (name == "call_mcp_tool" and mcp_tname == "run_checks"):
         t_args = args.get("ToolArguments") if name == "call_mcp_tool" else args
         if isinstance(t_args, str):
             t_args, _ = _parse_json_obj(t_args, "ToolArguments")
@@ -611,7 +650,7 @@ def extract_commands_from_payload(payload: dict):
                 cmds.append(item["command"])
         return cmds
 
-    if name == "mcp_agy-fast_fast_apply_edits" or (name == "call_mcp_tool" and args.get("ToolName") == "apply_edits"):
+    if name == "mcp_agy-fast_fast_apply_edits" or (name == "call_mcp_tool" and mcp_tname == "apply_edits"):
         t_args = args.get("ToolArguments") if name == "call_mcp_tool" else args
         if isinstance(t_args, str):
             t_args, _ = _parse_json_obj(t_args, "ToolArguments")
@@ -632,31 +671,71 @@ def extract_write_paths_from_payload(payload: dict):
         return [], None
 
     if name in WRITE_TOOL_NAMES:
+        if "cwd" in args and args["cwd"] is not None and not isinstance(args["cwd"], str):
+            return [], f"{name} 参数 cwd 类型非法"
         out = []
         for key in PATH_ARG_KEYS:
+            if key not in args:
+                continue
             val = args.get(key)
-            if isinstance(val, str) and val.strip():
-                out.append((val.strip(), cwd))
+            if not isinstance(val, str):
+                return [], f"{name} 参数 {key} 类型非法（须为非空字符串）"
+            if "\x00" in val:
+                return [], f"{name} 参数 {key} 含非法空字节"
+            cleaned = _clean_raw_path(val)
+            if not cleaned:
+                return [], f"{name} 参数 {key} 路径为空"
+            if '"' in cleaned:
+                return [], f"{name} 参数 {key} 含非法双引号字符"
+            out.append((cleaned, cwd))
+        if not out:
+            return [], f"{name} 缺少有效目标路径参数"
+        if name == "move_file":
+            has_dst = isinstance(args.get("DestinationPath"), str) and bool(_clean_raw_path(args.get("DestinationPath")))
+            has_src = any(
+                k != "DestinationPath" and isinstance(args.get(k), str) and bool(_clean_raw_path(args.get(k)))
+                for k in PATH_ARG_KEYS
+            )
+            if not (has_src and has_dst):
+                return [], "move_file 须同时提供有效的源路径与 DestinationPath 目标路径参数"
         return out, None
 
-    if name == "mcp_agy-fast_fast_apply_edits" or (name == "call_mcp_tool" and args.get("ToolName") == "apply_edits"):
+    mcp_tname = str(args.get("ToolName") or "").strip() if name == "call_mcp_tool" else ""
+    if name == "mcp_agy-fast_fast_apply_edits" or (name == "call_mcp_tool" and mcp_tname == "apply_edits"):
         t_args = args.get("ToolArguments") if name == "call_mcp_tool" else args
         if t_args is None:
             return [], "apply_edits 缺少 ToolArguments"
         t_args, perr = _parse_json_obj(t_args, "ToolArguments")
         if perr:
             return [], perr
+        if "cwd" in t_args and t_args["cwd"] is not None and not isinstance(t_args["cwd"], str):
+            return [], "apply_edits 参数 cwd 类型非法"
+        if "verify" in t_args and t_args["verify"] is not None and not isinstance(t_args["verify"], str):
+            return [], "apply_edits 参数 verify 类型非法"
+        has_verify = isinstance(t_args.get("verify"), str) and bool(t_args["verify"].strip())
         eff_cwd = str(t_args.get("cwd") or cwd or "")
-        raw_edits = t_args.get("edits")
-        if raw_edits is None:
-            return [], None
-        edits, eerr = _parse_json_list(raw_edits, "edits")
+        if "edits" not in t_args or t_args.get("edits") is None:
+            return [], "apply_edits 缺少 edits 参数"
+        edits, eerr = _parse_json_list(t_args.get("edits"), "edits")
         if eerr:
             return [], eerr
+        if not edits and not has_verify:
+            return [], "apply_edits edits 列表为空且无有效 verify 命令"
         out = []
-        for item in edits:
-            if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].strip():
-                out.append((item["path"].strip(), eff_cwd))
+        for idx, item in enumerate(edits):
+            if not isinstance(item, dict):
+                return [], f"apply_edits edits[{idx}] 非 JSON 对象"
+            raw_p = item.get("path")
+            if not isinstance(raw_p, str):
+                return [], f"apply_edits edits[{idx}].path 缺失或类型非法"
+            if "\x00" in raw_p:
+                return [], f"apply_edits edits[{idx}].path 含非法空字节"
+            cleaned_p = _clean_raw_path(raw_p)
+            if not cleaned_p:
+                return [], f"apply_edits edits[{idx}].path 路径为空"
+            if '"' in cleaned_p:
+                return [], f"apply_edits edits[{idx}].path 含非法双引号字符"
+            out.append((cleaned_p, eff_cwd))
         return out, None
 
     return [], None
@@ -667,19 +746,32 @@ def evaluate_payload(payload: dict, win_shell_rules: bool = True, ask_mode: str 
     if err:
         return {"decision": "deny", "reason": f"[command-guard] 载荷异常 ({err})，按 fail-closed 拦截"}
 
+    # 命令类工具参数结构提前校验，防止非字符串 command 静默绕过
+    if name in ("run_command", "Bash"):
+        for ck in ("CommandLine", "command"):
+            if ck in args and args[ck] is not None and not isinstance(args[ck], str):
+                return {"decision": "deny", "reason": f"[command-guard] {name} 参数 {ck} 类型非法，按 fail-closed 拦截"}
+
     # call_mcp_tool 懒加载时提前校验 ToolArguments 结构（仅针对命令/编辑工具）
-    if name == "call_mcp_tool" and args.get("ToolName") in ("run_checks", "apply_edits"):
+    mcp_tname = str(args.get("ToolName") or "").strip() if name == "call_mcp_tool" else ""
+    if name == "call_mcp_tool" and mcp_tname in ("run_checks", "apply_edits"):
         t_args, perr = _parse_json_obj(args.get("ToolArguments"), "ToolArguments")
         if perr:
             return {"decision": "deny", "reason": f"[command-guard] {perr}，按 fail-closed 拦截"}
-        if args.get("ToolName") == "run_checks" and t_args.get("commands") is not None:
-            _, cerr = _parse_json_list(t_args.get("commands"), "commands")
+        if mcp_tname == "run_checks" and t_args.get("commands") is not None:
+            rc_list, cerr = _parse_json_list(t_args.get("commands"), "commands")
             if cerr:
                 return {"decision": "deny", "reason": f"[command-guard] {cerr}，按 fail-closed 拦截"}
+            for item in rc_list:
+                if not isinstance(item, dict) or not isinstance(item.get("command"), str):
+                    return {"decision": "deny", "reason": "[command-guard] run_checks commands 包含非法条目，按 fail-closed 拦截"}
     elif name == "mcp_agy-fast_fast_run_checks" and args.get("commands") is not None:
-        _, cerr = _parse_json_list(args.get("commands"), "commands")
+        rc_list, cerr = _parse_json_list(args.get("commands"), "commands")
         if cerr:
             return {"decision": "deny", "reason": f"[command-guard] {cerr}，按 fail-closed 拦截"}
+        for item in rc_list:
+            if not isinstance(item, dict) or not isinstance(item.get("command"), str):
+                return {"decision": "deny", "reason": "[command-guard] run_checks commands 包含非法条目，按 fail-closed 拦截"}
 
     cmds = extract_commands_from_payload(payload)
     wpaths, werr = extract_write_paths_from_payload(payload)
@@ -716,8 +808,8 @@ def main():
     parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.2 命令与路径硬门禁守卫")
     parser.add_argument("--no-win-shell", action="store_true", help="关闭 Windows PowerShell 专有别名/全路径拦截")
     parser.add_argument("--ask-mode", choices=("force_ask", "ask", "deny"), default="force_ask", help="需授权操作返回决策")
-    parser.add_argument("--check-cmd", default="", help="命令行直接单测一条命令字符串")
-    parser.add_argument("--check-path", default="", help="命令行直接单测一条写/编辑路径")
+    parser.add_argument("--check-cmd", default=None, help="命令行直接单测一条命令字符串")
+    parser.add_argument("--check-path", default=None, help="命令行直接单测一条写/编辑路径")
     parser.add_argument("--cwd", default="", help="路径单测或相对路径解析基准目录")
     parser.add_argument("--disable-flag", default="", help="紧急开关文件路径（存在即直接放行）")
     args = parser.parse_args()
@@ -728,12 +820,12 @@ def main():
 
     cli_pol = {"disable_flag_path": args.disable_flag} if args.disable_flag else None
     win_rules = (os.name == "nt") and (not args.no_win_shell)
-    if args.check_cmd:
+    if args.check_cmd is not None:
         dec, reasons = check_command(args.check_cmd, win_shell_rules=win_rules)
         print(json.dumps({"decision": dec, "reasons": reasons}, ensure_ascii=False))
         return 0 if dec == "allow" else (2 if dec == "deny" else 1)
 
-    if args.check_path:
+    if args.check_path is not None:
         dec, reasons = check_path(args.check_path, cwd=args.cwd, policy=cli_pol)
         print(json.dumps({"decision": dec, "reasons": reasons}, ensure_ascii=False))
         return 0 if dec == "allow" else (2 if dec == "deny" else 1)

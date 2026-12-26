@@ -51,18 +51,154 @@ VERSION_FILE="$REPO_ROOT/VERSION"
 SKILLS_SRC="$REPO_ROOT/skills"
 MANAGED_MARKER_RE='CORE-RULES-SYNC-BEGIN|BEGIN:[[:space:]]*engineering-habits|BEGIN:[[:space:]]*ai-habits|AI-HABITS(-RULES)?-BEGIN|rules-sync-begin|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护'
 CORE_COMMITTED=0
+ROLLBACK_FAILED=0
+ROLLBACK_REPORTED=0
 TX_LOG_FILE=""
+TX_SEP=$'\x1f'
+
+shell_quote_single() {
+  local s="$1"
+  local out="'"
+  local i=0 ch=""
+  while [ "$i" -lt "${#s}" ]; do
+    ch="${s:$i:1}"
+    if [ "$ch" = "'" ]; then
+      out="${out}'\\''"
+    else
+      out="${out}${ch}"
+    fi
+    i=$((i + 1))
+  done
+  printf '%s' "${out}'"
+}
+
+normalize_link_target() {
+  local link_path="$1"
+  local raw_target="$2"
+  if [ -z "$raw_target" ]; then
+    return 1
+  fi
+  local clean_raw="${raw_target//\\//}"
+  local combined=""
+  local prefix=""
+  if [[ "$clean_raw" =~ ^[A-Za-z]:/ ]]; then
+    prefix="${clean_raw:0:3}"
+    combined="${clean_raw:3}"
+  elif [[ "$clean_raw" == //* && "$clean_raw" != ///* ]]; then
+    prefix="//"
+    combined="${clean_raw:2}"
+  elif [[ "$clean_raw" == /* ]]; then
+    prefix="/"
+    combined="${clean_raw:1}"
+  else
+    local parent_dir
+    parent_dir="$(cd "$(dirname "$link_path")" && pwd -P)" || return 1
+    local clean_parent="${parent_dir//\\//}"
+    if [[ "$clean_parent" =~ ^[A-Za-z]:/ ]]; then
+      prefix="${clean_parent:0:3}"
+      combined="${clean_parent:3}/${clean_raw}"
+    elif [[ "$clean_parent" == //* && "$clean_parent" != ///* ]]; then
+      prefix="//"
+      combined="${clean_parent:2}/${clean_raw}"
+    else
+      prefix="/"
+      combined="${clean_parent#/}/${clean_raw}"
+    fi
+  fi
+
+  local IFS='/'
+  local parts=()
+  read -r -a parts <<< "$combined"
+  local stack=()
+  local seg
+  if [ ${#parts[@]} -gt 0 ]; then
+    for seg in "${parts[@]}"; do
+      if [ -z "$seg" ] || [ "$seg" = "." ]; then
+        continue
+      elif [ "$seg" = ".." ]; then
+        if [ ${#stack[@]} -gt 0 ]; then
+          unset "stack[$(( ${#stack[@]} - 1 ))]"
+          if [ ${#stack[@]} -gt 0 ]; then
+            stack=("${stack[@]}")
+          else
+            stack=()
+          fi
+        fi
+      else
+        stack+=("$seg")
+      fi
+    done
+  fi
+
+  local joined=""
+  local idx=0
+  if [ ${#stack[@]} -gt 0 ]; then
+    for seg in "${stack[@]}"; do
+      if [ "$idx" -eq 0 ]; then
+        joined="$seg"
+      else
+        joined="${joined}/${seg}"
+      fi
+      idx=$((idx + 1))
+    done
+  fi
+  printf '%s%s\n' "$prefix" "$joined"
+}
+
+create_symlink_strict() {
+  local target="$1"
+  local dst="$2"
+  case "${OSTYPE:-}" in
+    msys*|cygwin*|mingw*)
+      MSYS="winsymlinks:nativestrict${MSYS:+ $MSYS}" ln -s "$target" "$dst"
+      ;;
+    *)
+      ln -s "$target" "$dst"
+      ;;
+  esac
+}
+
+restore_reparse_link() {
+  local dst="$1"
+  local link_target="$2"
+  local q_tgt q_dst
+  q_tgt="$(shell_quote_single "$link_target")"
+  q_dst="$(shell_quote_single "$dst")"
+  if ! safe_remove_target "$dst"; then
+    ROLLBACK_FAILED=1
+    echo "[回滚错误] 无法清理新目录以恢复原符号链接 (SymbolicLink): $dst -> $link_target" >&2
+    echo "[手工恢复命令] 原链接目标路径: $link_target | 请在具备相应权限的终端执行: rm -rf $q_dst && ln -s $q_tgt $q_dst" >&2
+    return 1
+  fi
+  local parent_dir ln_err=""
+  parent_dir="$(dirname "$dst")"
+  if ! mkdir -p "$parent_dir" 2>/dev/null || ! ln_err="$(create_symlink_strict "$link_target" "$dst" 2>&1)" || [ ! -L "$dst" ]; then
+    ROLLBACK_FAILED=1
+    safe_remove_target "$dst" 2>/dev/null || true
+    echo "[回滚错误] 无法自动重建原符号链接 (SymbolicLink): $dst -> $link_target${ln_err:+ ($ln_err)}" >&2
+    echo "[手工恢复命令] 原链接目标路径: $link_target | 请在具备相应权限的终端执行: ln -s $q_tgt $q_dst" >&2
+    return 1
+  fi
+  return 0
+}
 
 tx_record() {
   [ -n "$TX_LOG_FILE" ] || return 0
   local kind="$1"
   local dst="$2"
   local bak="${3:-}"
-  printf '%s\t%s\t%s\n' "$kind" "$dst" "$bak" >> "$TX_LOG_FILE"
+  printf '%s%s%s%s%s\n' "$kind" "$TX_SEP" "$dst" "$TX_SEP" "$bak" >> "$TX_LOG_FILE"
 }
 
 tx_rollback() {
-  [ -n "$TX_LOG_FILE" ] && [ -f "$TX_LOG_FILE" ] && [ -s "$TX_LOG_FILE" ] || return 0
+  if [ ! -n "$TX_LOG_FILE" ] || [ ! -f "$TX_LOG_FILE" ] || [ ! -s "$TX_LOG_FILE" ]; then
+    if [ "$ROLLBACK_FAILED" -ne 0 ] && [ "$ROLLBACK_REPORTED" -eq 0 ]; then
+      ROLLBACK_REPORTED=1
+      echo "[回滚失败] 存在符号链接或备份未能自动恢复，请执行上方输出的手工恢复命令！" >&2
+      return 1
+    fi
+    return 0
+  fi
   echo "[事务回滚] 核心安装未完成，正在逆序回滚改动..." >&2
   local lines=()
   while IFS= read -r ln; do
@@ -70,41 +206,81 @@ tx_rollback() {
   done < "$TX_LOG_FILE"
   local i=$(( ${#lines[@]} - 1 ))
   while [ "$i" -ge 0 ]; do
-    IFS=$'\t' read -r kind dst bak <<< "${lines[$i]}"
+    local kind="" dst="" bak=""
+    IFS="$TX_SEP" read -r kind dst bak <<< "${lines[$i]}"
     case "$kind" in
+      restore_link)
+        if ! restore_reparse_link "$dst" "$bak"; then
+          ROLLBACK_FAILED=1
+        fi
+        ;;
       restore_dir)
-        safe_remove_target "$dst"
-        if [ -n "$bak" ] && [ -d "$bak" ]; then
-          mkdir -p "$(dirname "$dst")"
-          mv "$bak" "$dst" || echo "[回滚警告] 还原目录失败: $dst" >&2
+        if ! safe_remove_target "$dst"; then
+          ROLLBACK_FAILED=1
+          echo "[回滚错误] 清理目录失败: $dst" >&2
+        elif [ -n "$bak" ] && [ -d "$bak" ]; then
+          if ! mkdir -p "$(dirname "$dst")" || ! mv "$bak" "$dst"; then
+            ROLLBACK_FAILED=1
+            echo "[回滚错误] 还原目录失败: $dst (备份位于: $bak)" >&2
+          fi
         fi
         ;;
       restore_file)
+        if [ -L "$dst" ] || [ -d "$dst" ]; then
+          if ! safe_remove_target "$dst"; then
+            ROLLBACK_FAILED=1
+          fi
+        fi
         if [ -n "$bak" ] && [ -f "$bak" ]; then
-          mkdir -p "$(dirname "$dst")"
-          cp -p "$bak" "$dst" || echo "[回滚警告] 还原文件失败: $dst" >&2
+          if ! mkdir -p "$(dirname "$dst")" || ! cp -p "$bak" "$dst"; then
+            ROLLBACK_FAILED=1
+            echo "[回滚错误] 还原文件失败: $dst (备份位于: $bak)" >&2
+          fi
         fi
         ;;
       remove_new)
-        safe_remove_target "$dst" || echo "[回滚警告] 清理新建项失败: $dst" >&2
+        if ! safe_remove_target "$dst"; then
+          ROLLBACK_FAILED=1
+          echo "[回滚错误] 清理新建项失败: $dst" >&2
+        fi
         ;;
       remove_empty_dir)
-        [ -d "$dst" ] && rmdir "$dst" 2>/dev/null || true
+        [ -d "$dst" ] && [ ! -L "$dst" ] && rmdir "$dst" 2>/dev/null || true
         ;;
     esac
     i=$((i - 1))
   done
   : > "$TX_LOG_FILE"
+  if [ "$ROLLBACK_FAILED" -ne 0 ]; then
+    if [ "$ROLLBACK_REPORTED" -eq 0 ]; then
+      ROLLBACK_REPORTED=1
+      echo "[回滚失败] 事务回滚存在未恢复项，请执行上方输出的手工恢复命令！" >&2
+    fi
+    return 1
+  fi
+  return 0
 }
 
 cleanup_tx() {
   local rc=$?
   if [ "$rc" -ne 0 ] && [ "$CORE_COMMITTED" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
-    tx_rollback
+    if ! tx_rollback; then
+      ROLLBACK_FAILED=1
+    fi
   fi
   if [ -n "$TX_LOG_FILE" ]; then
     rm -f "$TX_LOG_FILE"
   fi
+  if [ "$ROLLBACK_FAILED" -ne 0 ]; then
+    if [ "$ROLLBACK_REPORTED" -eq 0 ]; then
+      ROLLBACK_REPORTED=1
+      echo "[回滚失败] 存在符号链接或备份未能自动恢复，请执行上方输出的手工恢复命令！" >&2
+    fi
+    if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+      rc=2
+    fi
+  fi
+  exit "$rc"
 }
 trap cleanup_tx EXIT
 
@@ -253,7 +429,7 @@ safe_remove_target() {
   local target="$1"
   if [ -z "$target" ] || [ "$target" = "/" ] || [ "$target" = "$TARGET_HOME" ]; then
     echo "[错误] 拒绝移除异常目标路径: $target" >&2
-    exit 1
+    return 1
   fi
   if [ -L "$target" ]; then
     rm -f "$target"
@@ -279,10 +455,11 @@ rotate_backups() {
 backup_dir_before_replace() {
   local dst="$1"
   LAST_BAK_DST=""
-  [ -e "$dst" ] || [ -L "$dst" ] || return 0
+  LAST_BAK_FILE=""
+  [ -e "$dst" ] || return 0
   if [ -L "$dst" ]; then
-    rm -f "$dst"
-    return 0
+    echo "[错误] 符号链接应由 copy_dir_clean 记录目标后切换，拒绝直接无备份删除: $dst" >&2
+    return 1
   fi
   if [ -d "$dst" ]; then
     local had_entries=0
@@ -298,7 +475,7 @@ backup_dir_before_replace() {
     mv "$dst" "$bak_dst"
     if [ "$had_entries" -eq 1 ] && [ -z "$(ls -A "$bak_dst" 2>/dev/null || true)" ]; then
       echo "[错误] 备份目录校验为空，拒绝覆盖: $dst -> $bak_dst" >&2
-      exit 1
+      return 1
     fi
     LAST_BAK_DST="$bak_dst"
   else
@@ -311,29 +488,103 @@ copy_dir_clean() {
   local src="$1"
   local dst="$2"
   local record_tx="${3:-0}"
+  local parent_dir
+  parent_dir="$(dirname "$dst")"
+  mkdir -p "$parent_dir"
+
+  # 1. 断开前先只读记录原符号链接目标并规范化保存（此时不删除原链接）
+  local was_link=0
+  local orig_link_target=""
   local existed_as_dir=0
-  [ -d "$dst" ] && [ ! -L "$dst" ] && existed_as_dir=1
-  backup_dir_before_replace "$dst"
-  mkdir -p "$(dirname "$dst")"
-  if ! cp -R "${src%/}" "$dst"; then
-    if [ -n "${LAST_BAK_DST:-}" ] && [ -d "$LAST_BAK_DST" ]; then
-      safe_remove_target "$dst"
-      if mv "$LAST_BAK_DST" "$dst"; then
-        echo "[已回滚] 复制失败，已从备份自动恢复原目录: $dst" >&2
-      else
-        echo "[错误] 复制失败且自动回滚失败，原目录已保留在备份: $LAST_BAK_DST" >&2
-      fi
+  local existed_as_file=0
+  if [ -L "$dst" ]; then
+    was_link=1
+    local raw_target=""
+    if ! raw_target="$(readlink "$dst")" || [ -z "$raw_target" ]; then
+      echo "[错误] 无法读取原符号链接目标，拒绝覆盖以防丢链: $dst" >&2
+      return 1
     fi
+    if ! orig_link_target="$(normalize_link_target "$dst" "$raw_target")" || [ -z "$orig_link_target" ]; then
+      echo "[错误] 无法规范化原符号链接目标 ($raw_target)，拒绝覆盖以防丢链: $dst" >&2
+      return 1
+    fi
+  elif [ -d "$dst" ]; then
+    existed_as_dir=1
+  elif [ -e "$dst" ]; then
+    existed_as_file=1
+  fi
+
+  # 2. 先将新内容完整复制到同级临时暂存目录并校验非空（防顺链接污染外部真实目录）
+  local base_name
+  base_name="$(basename "$dst")"
+  local stage_dir="${parent_dir}/.ehk_stage_${base_name}_$$_${RANDOM:-0}"
+  rm -rf "$stage_dir" 2>/dev/null || true
+  if ! cp -R "${src%/}" "$stage_dir"; then
+    rm -rf "$stage_dir" 2>/dev/null || true
     return 1
   fi
-  if [ "$record_tx" -eq 1 ]; then
-    if [ "$existed_as_dir" -eq 1 ] && [ -n "${LAST_BAK_DST:-}" ]; then
-      tx_record "restore_dir" "$dst" "$LAST_BAK_DST"
-    else
-      tx_record "remove_new" "$dst" ""
+  find "$stage_dir" \( -name "__pycache__" -o -name "*.pyc" -o -name ".DS_Store" \) -exec rm -rf {} + 2>/dev/null || true
+  if [ -z "$(ls -A "$stage_dir" 2>/dev/null || true)" ]; then
+    echo "[错误] 暂存目录复制校验为空，拒绝切换覆盖: $src -> $stage_dir" >&2
+    rm -rf "$stage_dir" 2>/dev/null || true
+    return 1
+  fi
+
+  # 3. 移除原符号链接（或备份原目录/文件）并将暂存目录原子重命名至目标路径
+  LAST_BAK_DST=""
+  LAST_BAK_FILE=""
+  if [ "$was_link" -eq 1 ]; then
+    if ! rm -f "$dst"; then
+      rm -rf "$stage_dir" 2>/dev/null || true
+      echo "[错误] 无法移除原符号链接: $dst" >&2
+      return 1
+    fi
+    if ! mv "$stage_dir" "$dst"; then
+      rm -rf "$stage_dir" 2>/dev/null || true
+      if restore_reparse_link "$dst" "$orig_link_target"; then
+        echo "[已回滚] 覆盖切换失败，已自动恢复原符号链接: $dst -> $orig_link_target" >&2
+      fi
+      return 1
+    fi
+    if [ "$record_tx" -eq 1 ]; then
+      tx_record "restore_link" "$dst" "$orig_link_target"
+    fi
+  else
+    if ! backup_dir_before_replace "$dst"; then
+      rm -rf "$stage_dir" 2>/dev/null || true
+      return 1
+    fi
+    if ! mv "$stage_dir" "$dst"; then
+      rm -rf "$stage_dir" 2>/dev/null || true
+      if [ "$existed_as_dir" -eq 1 ] && [ -n "${LAST_BAK_DST:-}" ] && [ -d "$LAST_BAK_DST" ]; then
+        safe_remove_target "$dst" || true
+        if mv "$LAST_BAK_DST" "$dst"; then
+          echo "[已回滚] 切换失败，已从备份自动恢复原目录: $dst" >&2
+        else
+          ROLLBACK_FAILED=1
+          echo "[回滚错误] 切换失败且自动回滚失败，原目录已保留在备份: $LAST_BAK_DST" >&2
+        fi
+      elif [ "$existed_as_file" -eq 1 ] && [ -n "${LAST_BAK_FILE:-}" ] && [ -f "$LAST_BAK_FILE" ]; then
+        safe_remove_target "$dst" || true
+        if cp -p "$LAST_BAK_FILE" "$dst"; then
+          echo "[已回滚] 切换失败，已从备份自动恢复原文件: $dst" >&2
+        else
+          ROLLBACK_FAILED=1
+          echo "[回滚错误] 切换失败且自动回滚失败，原文件已保留在备份: $LAST_BAK_FILE" >&2
+        fi
+      fi
+      return 1
+    fi
+    if [ "$record_tx" -eq 1 ]; then
+      if [ "$existed_as_dir" -eq 1 ] && [ -n "${LAST_BAK_DST:-}" ]; then
+        tx_record "restore_dir" "$dst" "$LAST_BAK_DST"
+      elif [ "$existed_as_file" -eq 1 ] && [ -n "${LAST_BAK_FILE:-}" ]; then
+        tx_record "restore_file" "$dst" "$LAST_BAK_FILE"
+      else
+        tx_record "remove_new" "$dst" ""
+      fi
     fi
   fi
-  find "$dst" \( -name "__pycache__" -o -name "*.pyc" -o -name ".DS_Store" \) -exec rm -rf {} + 2>/dev/null || true
 }
 
 backup_file() {
@@ -628,7 +879,9 @@ done
 
 # 核心安装阶段全部成功则提交事务；否则立刻回滚退出
 if [ "$HAD_FAILURE" -ne 0 ]; then
-  tx_rollback
+  if ! tx_rollback; then
+    exit 2
+  fi
   exit 1
 fi
 CORE_COMMITTED=1

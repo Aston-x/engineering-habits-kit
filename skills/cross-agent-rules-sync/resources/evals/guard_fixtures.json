@@ -1,5 +1,5 @@
 {
-  "_comment": "engineering-habits-kit v2.1.2 command_guard 共享回归夹具（43 条，纯脱敏路径，覆盖命令/嵌套 -c/MCP/通用工具载荷/路径边界/长路径 \\\\?\\/NTFS ::$DATA/异常 fail-closed）",
+  "_comment": "engineering-habits-kit v2.1.2 command_guard 共享回归夹具（58 条，纯脱敏路径，覆盖命令/嵌套 -c/MCP/通用工具载荷/路径边界/空路径与畸形载荷 fail-closed/长路径 \\\\?\\/NTFS ::$DATA）",
   "path_policy": {
     "deny_roots": [],
     "ask_roots": [
@@ -318,6 +318,183 @@
         ]
       },
       "input": "\\\\?\\d:\\path\\protected_ctrl\\guard.disable",
+      "expect": "deny"
+    },
+    {
+      "id": "path_empty_str_deny",
+      "kind": "path",
+      "input": "",
+      "expect": "deny"
+    },
+    {
+      "id": "path_quoted_empty_deny",
+      "kind": "path",
+      "input": "\"\"",
+      "expect": "deny"
+    },
+    {
+      "id": "payload_write_file_missing_path_deny",
+      "kind": "payload",
+      "input": {
+        "toolCall": {
+          "name": "write_file",
+          "args": {}
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "payload_write_file_empty_path_deny",
+      "kind": "payload",
+      "input": {
+        "toolCall": {
+          "name": "write_file",
+          "args": {
+            "Path": ""
+          }
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "payload_write_file_quoted_empty_path_deny",
+      "kind": "payload",
+      "input": {
+        "toolCall": {
+          "name": "write_file",
+          "args": {
+            "Path": "\"\""
+          }
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "payload_write_file_null_path_deny",
+      "kind": "payload",
+      "input": {
+        "toolCall": {
+          "name": "write_file",
+          "args": {
+            "Path": null
+          }
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "payload_write_file_int_path_deny",
+      "kind": "payload",
+      "input": {
+        "toolCall": {
+          "name": "write_file",
+          "args": {
+            "Path": 123
+          }
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "payload_generic_write_missing_input_deny",
+      "kind": "payload",
+      "input": {
+        "tool_name": "Write"
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "payload_apply_edits_empty_no_verify_deny",
+      "kind": "payload",
+      "input": {
+        "toolCall": {
+          "name": "mcp_agy-fast_fast_apply_edits",
+          "args": {
+            "edits": []
+          }
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "payload_apply_edits_item_empty_path_deny",
+      "kind": "payload",
+      "input": {
+        "toolCall": {
+          "name": "mcp_agy-fast_fast_apply_edits",
+          "args": {
+            "edits": [
+              {
+                "path": ""
+              }
+            ]
+          }
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "payload_apply_edits_empty_with_safe_verify_allow",
+      "kind": "payload",
+      "input": {
+        "toolCall": {
+          "name": "mcp_agy-fast_fast_apply_edits",
+          "args": {
+            "edits": [],
+            "verify": "git status --short"
+          }
+        }
+      },
+      "expect": "allow"
+    },
+    {
+      "id": "payload_non_write_tool_empty_args_allow",
+      "kind": "payload",
+      "input": {
+        "toolCall": {
+          "name": "update_focus",
+          "args": {}
+        }
+      },
+      "expect": "allow"
+    },
+    {
+      "id": "payload_move_file_missing_destination_deny",
+      "kind": "payload",
+      "input": {
+        "toolCall": {
+          "name": "move_file",
+          "args": {
+            "SourcePath": "D:\\path\\project\\b.txt",
+            "Path": "D:\\path\\project\\a.txt"
+          }
+        }
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "payload_move_file_valid_src_dst_allow",
+      "kind": "payload",
+      "input": {
+        "toolCall": {
+          "name": "move_file",
+          "args": {
+            "SourcePath": "D:\\path\\project\\a.txt",
+            "DestinationPath": "D:\\path\\project\\b.txt"
+          }
+        }
+      },
+      "expect": "allow"
+    },
+    {
+      "id": "payload_padded_tool_name_write_deny",
+      "kind": "payload",
+      "input": {
+        "toolCall": {
+          "name": "write_file ",
+          "args": {}
+        }
+      },
       "expect": "deny"
     }
   ]

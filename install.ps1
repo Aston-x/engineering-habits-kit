@@ -127,6 +127,8 @@ $Timestamp = (Get-Date).ToString("yyyyMMdd-HHmmss-fff") + "_$PID"
 $BackupRoot = Join-Path $TargetHome ".ai-habits-kit\backup\$Timestamp"
 $Script:Logs = New-Object System.Collections.Generic.List[string]
 $Script:HadFailure = $false
+$Script:RollbackFailed = $false
+$Script:RollbackFailureReported = $false
 $Script:TxActions = New-Object System.Collections.Generic.List[hashtable]
 $Script:CoreCommitted = $false
 $ManagedMarkerRegex = "CORE-RULES-SYNC-BEGIN|BEGIN:\s*engineering-habits|BEGIN:\s*ai-habits|AI-HABITS(?:-RULES)?-BEGIN|rules-sync-begin|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护"
@@ -185,31 +187,192 @@ function Backup-IfExists {
 }
 
 function Add-TxAction {
-    param([string]$Kind, [string]$Dst, [string]$Bak = "")
-    $Script:TxActions.Add(@{ Kind = $Kind; Dst = $Dst; Bak = $Bak }) | Out-Null
+    param(
+        [string]$Kind,
+        [string]$Dst,
+        [string]$Bak = "",
+        [string]$LinkType = "",
+        [string]$LinkTarget = "",
+        [bool]$LinkIsDir = $true
+    )
+    $Script:TxActions.Add(@{
+        Kind       = $Kind
+        Dst        = $Dst
+        Bak        = $Bak
+        LinkType   = $LinkType
+        LinkTarget = $LinkTarget
+        LinkIsDir  = $LinkIsDir
+    }) | Out-Null
+}
+
+function Resolve-NormalizedLinkTarget {
+    param([string]$LinkPath, [string]$RawTarget)
+    if ([string]::IsNullOrWhiteSpace($RawTarget)) { return "" }
+    $clean = $RawTarget.Trim()
+    if ($clean.StartsWith("\??\UNC\", [System.StringComparison]::OrdinalIgnoreCase)) {
+        $clean = "\\" + $clean.Substring(8)
+    } elseif ($clean.StartsWith("\??\")) {
+        $clean = $clean.Substring(4)
+    } elseif ($clean.StartsWith("\\?\UNC\", [System.StringComparison]::OrdinalIgnoreCase)) {
+        $clean = "\\" + $clean.Substring(8)
+    } elseif ($clean.StartsWith("\\?\")) {
+        $clean = $clean.Substring(4)
+    }
+    $dstFull = [System.IO.Path]::GetFullPath($LinkPath)
+    $dstParent = Split-Path -Parent $dstFull
+    if ($clean -match '^[A-Za-z]:[\\/]' -or $clean.StartsWith("\\")) {
+        $norm = [System.IO.Path]::GetFullPath($clean)
+    } elseif ($clean.StartsWith("\") -or $clean.StartsWith("/")) {
+        $driveRoot = [System.IO.Path]::GetPathRoot($dstFull)
+        $norm = [System.IO.Path]::GetFullPath((Join-Path $driveRoot $clean.TrimStart('\', '/')))
+    } else {
+        $norm = [System.IO.Path]::GetFullPath((Join-Path $dstParent $clean))
+    }
+    if ($norm.Length -gt 3) {
+        $norm = $norm.TrimEnd('\', '/')
+    }
+    return $norm
+}
+
+function Get-ReparseLinkMeta {
+    param($Item, [string]$DstPath)
+    $lType = [string]$Item.LinkType
+    $tArr = @($Item.Target)
+    $rawTgt = if ($tArr.Count -gt 0 -and $null -ne $tArr[0]) { [string]$tArr[0] } else { "" }
+    if ($lType -notin @("Junction", "SymbolicLink") -or [string]::IsNullOrWhiteSpace($rawTgt)) {
+        throw ("目标路径为不支持或无法解析目标的重解析点 (LinkType={0})，为防原链接丢失拒绝覆盖: {1}" -f $lType, $DstPath)
+    }
+    $normTgt = Resolve-NormalizedLinkTarget -LinkPath $DstPath -RawTarget $rawTgt
+    if ([string]::IsNullOrWhiteSpace($normTgt)) {
+        throw ("无法规范化原重解析点目标路径 ({0})，拒绝覆盖: {1}" -f $rawTgt, $DstPath)
+    }
+    return [PSCustomObject]@{
+        LinkType   = $lType
+        LinkTarget = $normTgt
+        IsDir      = [bool]$Item.PSIsContainer
+    }
+}
+
+function Format-ManualLinkCommand {
+    param([string]$Dst, [string]$LinkType, [string]$LinkTarget, [bool]$IsDir = $true)
+    if ($LinkType -eq "Junction") {
+        return ('cmd /c mklink /J "{0}" "{1}"' -f $Dst, $LinkTarget)
+    }
+    if ($IsDir) {
+        return ('cmd /c mklink /D "{0}" "{1}"' -f $Dst, $LinkTarget)
+    }
+    return ('cmd /c mklink "{0}" "{1}"' -f $Dst, $LinkTarget)
+}
+
+function Invoke-SafeCmdMklink {
+    param([string]$Flag, [string]$Dst, [string]$LinkTarget)
+    if ($Dst -match '["\r\n]' -or $LinkTarget -match '["\r\n]') {
+        throw "链接路径包含非法引号或换行符，拒绝调用 mklink"
+    }
+    $prevDst = $env:__EHK_MK_DST
+    $prevTgt = $env:__EHK_MK_TGT
+    try {
+        $env:__EHK_MK_DST = $Dst
+        $env:__EHK_MK_TGT = $LinkTarget
+        $cmdExpr = if ($Flag) { "mklink $Flag `"%__EHK_MK_DST%`" `"%__EHK_MK_TGT%`"" } else { "mklink `"%__EHK_MK_DST%`" `"%__EHK_MK_TGT%`"" }
+        $mkOut = & cmd.exe /d /c $cmdExpr 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw (("mklink {0} 失败 (exit={1}): {2}" -f $Flag, $LASTEXITCODE, (($mkOut | ForEach-Object { [string]$_ }) -join " ")).Trim())
+        }
+    } finally {
+        $env:__EHK_MK_DST = $prevDst
+        $env:__EHK_MK_TGT = $prevTgt
+    }
+}
+
+function Restore-ReparseLink {
+    param([string]$Dst, [string]$LinkType, [string]$LinkTarget, [bool]$IsDir = $true, [ref]$Restored = $null)
+    if ($null -ne $Restored) { $Restored.Value = $false }
+    try {
+        if ($null -ne (Get-Item -LiteralPath $Dst -Force -ErrorAction SilentlyContinue)) {
+            Remove-TreeNoFollow -Path $Dst
+        }
+        $parent = Split-Path -Parent $Dst
+        if (-not [string]::IsNullOrEmpty($parent)) {
+            [System.IO.Directory]::CreateDirectory($parent) | Out-Null
+        }
+        if ($LinkType -eq "Junction") {
+            if ([System.IO.Directory]::Exists($LinkTarget)) {
+                New-Item -ItemType Junction -Path $Dst -Target $LinkTarget -ErrorAction Stop | Out-Null
+            } else {
+                Invoke-SafeCmdMklink -Flag "/J" -Dst $Dst -LinkTarget $LinkTarget
+            }
+        } elseif ($LinkType -eq "SymbolicLink") {
+            if ($IsDir) {
+                $dirSymMethod = [System.IO.Directory].GetMethod("CreateSymbolicLink", [type[]]@([string], [string]))
+                if ($null -ne $dirSymMethod) {
+                    [System.IO.Directory]::CreateSymbolicLink($Dst, $LinkTarget) | Out-Null
+                } elseif ([System.IO.Directory]::Exists($LinkTarget)) {
+                    New-Item -ItemType SymbolicLink -Path $Dst -Target $LinkTarget -ErrorAction Stop | Out-Null
+                } else {
+                    Invoke-SafeCmdMklink -Flag "/D" -Dst $Dst -LinkTarget $LinkTarget
+                }
+            } else {
+                $fileSymMethod = [System.IO.File].GetMethod("CreateSymbolicLink", [type[]]@([string], [string]))
+                if ($null -ne $fileSymMethod) {
+                    [System.IO.File]::CreateSymbolicLink($Dst, $LinkTarget) | Out-Null
+                } else {
+                    New-Item -ItemType SymbolicLink -Path $Dst -Target $LinkTarget -ErrorAction Stop | Out-Null
+                }
+            }
+        } else {
+            throw ("不支持的链接恢复类型: {0}" -f $LinkType)
+        }
+        $verifyItem = Get-Item -LiteralPath $Dst -Force -ErrorAction SilentlyContinue
+        if ($null -eq $verifyItem -or -not ($verifyItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            throw "重建后回读未检测到有效重解析点属性"
+        }
+        if ($null -ne $Restored) { $Restored.Value = $true }
+    } catch {
+        $Script:RollbackFailed = $true
+        $manualCmd = Format-ManualLinkCommand -Dst $Dst -LinkType $LinkType -LinkTarget $LinkTarget -IsDir $IsDir
+        Write-Log ("[回滚错误] 无法自动恢复原重解析点/符号链接 ({0}): {1} -> {2}（原因: {3}）" -f $LinkType, $Dst, $LinkTarget, $_.Exception.Message)
+        Write-Log ("[手工恢复命令] 原链接目标路径: {0} | 请在具备相应权限的终端执行: {1}" -f $LinkTarget, $manualCmd)
+    }
 }
 
 function Invoke-TxRollback {
-    if ($Script:TxActions.Count -eq 0) { return }
+    if ($Script:TxActions.Count -eq 0) {
+        if ($Script:RollbackFailed -and -not $Script:RollbackFailureReported) {
+            $Script:RollbackFailureReported = $true
+            Write-Log "[回滚失败] 存在重解析点/符号链接或备份未能自动恢复，请执行上方输出的手工恢复命令！"
+        }
+        return
+    }
     Write-Log ("[事务回滚] 核心安装未完成，正在逆序回滚 {0} 项改动..." -f $Script:TxActions.Count)
     for ($i = $Script:TxActions.Count - 1; $i -ge 0; $i--) {
         $act = $Script:TxActions[$i]
         try {
-            if ($act.Kind -eq "restore_dir") {
-                if (Test-Path -LiteralPath $act.Dst) { Remove-TreeNoFollow -Path $act.Dst }
+            if ($act.Kind -eq "restore_link") {
+                $okLink = $false
+                Restore-ReparseLink -Dst $act.Dst -LinkType $act.LinkType -LinkTarget $act.LinkTarget -IsDir ([bool]$act.LinkIsDir) -Restored ([ref]$okLink)
+                if (-not $okLink) {
+                    $Script:RollbackFailed = $true
+                }
+            } elseif ($act.Kind -eq "restore_dir") {
+                if ($null -ne (Get-Item -LiteralPath $act.Dst -Force -ErrorAction SilentlyContinue)) { Remove-TreeNoFollow -Path $act.Dst }
                 if ($act.Bak -and (Test-Path -LiteralPath $act.Bak)) {
                     $parent = Split-Path -Parent $act.Dst
                     if (-not [string]::IsNullOrEmpty($parent)) { [System.IO.Directory]::CreateDirectory($parent) | Out-Null }
                     Move-Item -LiteralPath $act.Bak -Destination $act.Dst
                 }
             } elseif ($act.Kind -eq "restore_file") {
+                $curItem = Get-Item -LiteralPath $act.Dst -Force -ErrorAction SilentlyContinue
+                if ($null -ne $curItem -and ($curItem.PSIsContainer -or ($curItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint))) {
+                    Remove-TreeNoFollow -Path $act.Dst
+                }
                 if ($act.Bak -and (Test-Path -LiteralPath $act.Bak)) {
                     $parent = Split-Path -Parent $act.Dst
                     if (-not [string]::IsNullOrEmpty($parent)) { [System.IO.Directory]::CreateDirectory($parent) | Out-Null }
                     [System.IO.File]::Copy($act.Bak, $act.Dst, $true)
                 }
             } elseif ($act.Kind -eq "remove_new") {
-                if (Test-Path -LiteralPath $act.Dst) { Remove-TreeNoFollow -Path $act.Dst }
+                if ($null -ne (Get-Item -LiteralPath $act.Dst -Force -ErrorAction SilentlyContinue)) { Remove-TreeNoFollow -Path $act.Dst }
             } elseif ($act.Kind -eq "remove_empty_dir") {
                 if (Test-Path -LiteralPath $act.Dst -PathType Container) {
                     $anyLeft = Get-ChildItem -LiteralPath $act.Dst -Force -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -217,16 +380,21 @@ function Invoke-TxRollback {
                 }
             }
         } catch {
-            Write-Log ("[回滚警告] 还原失败 {0}: {1}" -f $act.Dst, $_.Exception.Message)
+            $Script:RollbackFailed = $true
+            Write-Log ("[回滚错误] 还原失败 {0}: {1}" -f $act.Dst, $_.Exception.Message)
         }
     }
     $Script:TxActions.Clear()
+    if ($Script:RollbackFailed -and -not $Script:RollbackFailureReported) {
+        $Script:RollbackFailureReported = $true
+        Write-Log "[回滚失败] 事务回滚存在未恢复项，请执行上方输出的手工恢复命令！"
+    }
 }
 
 function Remove-TreeNoFollow {
     param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path)) { return }
-    $item = Get-Item -LiteralPath $Path -Force
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item) { return }
     if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
         if ($item.PSIsContainer) {
             [System.IO.Directory]::Delete($item.FullName, $false)
@@ -258,43 +426,50 @@ function Rotate-Backups {
 
 function Copy-DirClean {
     param([string]$Src, [string]$Dst, [switch]$RecordTx)
-    $backedUpPath = ""
+    $srcFull = [System.IO.Path]::GetFullPath($Src).TrimEnd('\', '/')
+    $dstFull = [System.IO.Path]::GetFullPath($Dst)
+    $parentDir = Split-Path -Parent $dstFull
+    if ([string]::IsNullOrEmpty($parentDir)) {
+        throw "目标路径缺少有效父目录: $Dst"
+    }
+    [System.IO.Directory]::CreateDirectory($parentDir) | Out-Null
+
+    # 1. 断开前先只读记录原重解析点/符号链接类型与规范化目标路径（此时不移除原链接）
+    $wasLink = $false
+    $origLinkType = ""
+    $origLinkTarget = ""
+    $origLinkIsDir = $true
     $existedAsDir = $false
+    $existedAsFile = $false
+    $backedUpPath = ""
     $backedUpFile = ""
-    if (Test-Path -LiteralPath $Dst) {
-        $item = Get-Item -LiteralPath $Dst -Force
-        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
-            Remove-TreeNoFollow -Path $Dst
-        } elseif ($item.PSIsContainer) {
+
+    $existingItem = Get-Item -LiteralPath $dstFull -Force -ErrorAction SilentlyContinue
+    if ($null -ne $existingItem) {
+        if ($existingItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            $meta = Get-ReparseLinkMeta -Item $existingItem -DstPath $dstFull
+            $wasLink = $true
+            $origLinkType = $meta.LinkType
+            $origLinkTarget = $meta.LinkTarget
+            $origLinkIsDir = $meta.IsDir
+        } elseif ($existingItem.PSIsContainer) {
             $existedAsDir = $true
-            $srcHasFiles = $null -ne (Get-ChildItem -LiteralPath $Dst -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
-            $dirBakBase = Join-Path $BackupRoot "dirs"
-            [System.IO.Directory]::CreateDirectory($dirBakBase) | Out-Null
-            $safeName = ($Dst -replace '[:\\/]+', '_').Trim('_')
-            $backedUpPath = Join-Path $dirBakBase $safeName
-            if (Test-Path -LiteralPath $backedUpPath) {
-                $backedUpPath = $backedUpPath + "_" + [Guid]::NewGuid().ToString("N").Substring(0, 6)
-            }
-            Move-Item -LiteralPath $Dst -Destination $backedUpPath
-            if ($srcHasFiles) {
-                $bakHasFiles = $null -ne (Get-ChildItem -LiteralPath $backedUpPath -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
-                if (-not $bakHasFiles) {
-                    throw "备份目录校验为空，拒绝覆盖: $Dst -> $backedUpPath"
-                }
-            }
         } else {
-            $backedUpFile = Backup-IfExists -Path $Dst
-            Remove-TreeNoFollow -Path $Dst
+            $existedAsFile = $true
         }
     }
+
+    # 2. 先将新内容完整复制到同级临时暂存目录并校验非空（防顺链接污染外部真实目录）
+    $leafName = Split-Path -Leaf $dstFull
+    $stageDir = Join-Path $parentDir (".ehk_stage_" + $leafName + "_" + $PID + "_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
     try {
-        [System.IO.Directory]::CreateDirectory($Dst) | Out-Null
-        Get-ChildItem -LiteralPath $Src -Recurse -Force | ForEach-Object {
+        [System.IO.Directory]::CreateDirectory($stageDir) | Out-Null
+        Get-ChildItem -LiteralPath $srcFull -Recurse -Force | ForEach-Object {
             if ($_.Name -eq "__pycache__" -or $_.Extension -eq ".pyc" -or $_.Name -eq ".DS_Store") { return }
-            $rel = $_.FullName.Substring($Src.Length).TrimStart('\', '/')
+            $rel = $_.FullName.Substring($srcFull.Length).TrimStart('\', '/')
             if ([string]::IsNullOrEmpty($rel)) { return }
             if ($rel -match '(^|[\\/])__pycache__([\\/]|$)') { return }
-            $target = Join-Path $Dst $rel
+            $target = Join-Path $stageDir $rel
             if ($_.PSIsContainer) {
                 [System.IO.Directory]::CreateDirectory($target) | Out-Null
             } else {
@@ -303,23 +478,84 @@ function Copy-DirClean {
                 [System.IO.File]::Copy($_.FullName, $target, $true)
             }
         }
+        $stageHasEntries = $null -ne (Get-ChildItem -LiteralPath $stageDir -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
+        if (-not $stageHasEntries) {
+            throw "暂存目录复制校验为空，拒绝切换覆盖: $srcFull -> $stageDir"
+        }
+    } catch {
+        if ($null -ne (Get-Item -LiteralPath $stageDir -Force -ErrorAction SilentlyContinue)) {
+            try { Remove-TreeNoFollow -Path $stageDir } catch {}
+        }
+        throw
+    }
+
+    # 3. 移除原链接（或备份原目录/文件）并将暂存目录原子重命名至目标路径
+    $linkRemoved = $false
+    try {
+        if ($wasLink) {
+            Remove-TreeNoFollow -Path $dstFull
+            $linkRemoved = $true
+        } elseif ($existedAsDir) {
+            $srcHasFiles = $null -ne (Get-ChildItem -LiteralPath $dstFull -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
+            $dirBakBase = Join-Path $BackupRoot "dirs"
+            [System.IO.Directory]::CreateDirectory($dirBakBase) | Out-Null
+            $safeName = ($dstFull -replace '[:\\/]+', '_').Trim('_')
+            $backedUpPath = Join-Path $dirBakBase $safeName
+            if (Test-Path -LiteralPath $backedUpPath) {
+                $backedUpPath = $backedUpPath + "_" + [Guid]::NewGuid().ToString("N").Substring(0, 6)
+            }
+            Move-Item -LiteralPath $dstFull -Destination $backedUpPath
+            if ($srcHasFiles) {
+                $bakHasFiles = $null -ne (Get-ChildItem -LiteralPath $backedUpPath -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
+                if (-not $bakHasFiles) {
+                    throw "备份目录校验为空，拒绝覆盖: $dstFull -> $backedUpPath"
+                }
+            }
+        } elseif ($existedAsFile) {
+            $backedUpFile = Backup-IfExists -Path $dstFull
+            Remove-TreeNoFollow -Path $dstFull
+        }
+
+        [System.IO.Directory]::Move($stageDir, $dstFull)
+
         if ($RecordTx) {
-            if ($existedAsDir -and $backedUpPath) {
-                Add-TxAction -Kind "restore_dir" -Dst $Dst -Bak $backedUpPath
-            } elseif ($backedUpFile) {
-                Add-TxAction -Kind "restore_file" -Dst $Dst -Bak $backedUpFile
+            if ($wasLink) {
+                Add-TxAction -Kind "restore_link" -Dst $dstFull -LinkType $origLinkType -LinkTarget $origLinkTarget -LinkIsDir $origLinkIsDir
+            } elseif ($existedAsDir -and $backedUpPath) {
+                Add-TxAction -Kind "restore_dir" -Dst $dstFull -Bak $backedUpPath
+            } elseif ($existedAsFile -and $backedUpFile) {
+                Add-TxAction -Kind "restore_file" -Dst $dstFull -Bak $backedUpFile
             } else {
-                Add-TxAction -Kind "remove_new" -Dst $Dst
+                Add-TxAction -Kind "remove_new" -Dst $dstFull
             }
         }
     } catch {
-        if ($backedUpPath -and (Test-Path -LiteralPath $backedUpPath)) {
+        if ($null -ne (Get-Item -LiteralPath $stageDir -Force -ErrorAction SilentlyContinue)) {
+            try { Remove-TreeNoFollow -Path $stageDir } catch {}
+        }
+        if ($wasLink -and $linkRemoved) {
+            $okRestore = $false
+            Restore-ReparseLink -Dst $dstFull -LinkType $origLinkType -LinkTarget $origLinkTarget -IsDir $origLinkIsDir -Restored ([ref]$okRestore)
+            if ($okRestore) {
+                Write-Log ("[已回滚] 覆盖切换失败，已自动恢复原重解析点 ({0}): {1} -> {2}" -f $origLinkType, $dstFull, $origLinkTarget)
+            }
+        } elseif ($backedUpPath -and (Test-Path -LiteralPath $backedUpPath)) {
             try {
-                if (Test-Path -LiteralPath $Dst) { Remove-TreeNoFollow -Path $Dst }
-                Move-Item -LiteralPath $backedUpPath -Destination $Dst
-                Write-Log ("[已回滚] 覆盖失败，已从备份自动恢复原目录: {0}" -f $Dst)
+                if ($null -ne (Get-Item -LiteralPath $dstFull -Force -ErrorAction SilentlyContinue)) { Remove-TreeNoFollow -Path $dstFull }
+                Move-Item -LiteralPath $backedUpPath -Destination $dstFull
+                Write-Log ("[已回滚] 覆盖失败，已从备份自动恢复原目录: {0}" -f $dstFull)
             } catch {
-                Write-Log ("[提示] 覆盖失败且自动回滚失败，原目录已保留在备份: {0}" -f $backedUpPath)
+                $Script:RollbackFailed = $true
+                Write-Log ("[回滚错误] 覆盖失败且自动回滚失败，原目录已保留在备份: {0}" -f $backedUpPath)
+            }
+        } elseif ($backedUpFile -and (Test-Path -LiteralPath $backedUpFile)) {
+            try {
+                if ($null -ne (Get-Item -LiteralPath $dstFull -Force -ErrorAction SilentlyContinue)) { Remove-TreeNoFollow -Path $dstFull }
+                [System.IO.File]::Copy($backedUpFile, $dstFull, $true)
+                Write-Log ("[已回滚] 覆盖失败，已从备份自动恢复原文件: {0}" -f $dstFull)
+            } catch {
+                $Script:RollbackFailed = $true
+                Write-Log ("[回滚错误] 覆盖失败且自动回滚失败，原文件已保留在备份: {0}" -f $backedUpFile)
             }
         }
         throw
@@ -667,6 +903,10 @@ try {
     if (-not $Script:CoreCommitted) {
         Invoke-TxRollback
     }
+    if ($Script:RollbackFailed -and -not $Script:RollbackFailureReported) {
+        $Script:RollbackFailureReported = $true
+        Write-Log "[回滚失败] 存在重解析点/符号链接或备份未能自动恢复，请执行上方输出的手工恢复命令！"
+    }
     Write-Log ("[已失败] 安装中断: {0}" -f $_.Exception.Message)
-    Flush-And-Exit 1
+    Flush-And-Exit $(if ($Script:RollbackFailed) { 2 } else { 1 })
 }

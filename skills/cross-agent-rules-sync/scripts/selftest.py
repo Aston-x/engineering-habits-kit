@@ -357,6 +357,17 @@ def test_command_guard():
         # 内置守卫脚本目录自保禁写与 --disable-flag 未创建时的带内禁写断言
         assert command_guard.check_path(str(SCRIPTS / "command_guard.py"))[0] == "deny"
         assert command_guard.check_path(str(SCRIPTS / "command_guard.py") + ("::$DATA" if os.name == "nt" else ""))[0] == "deny"
+        # A-03：check_path 与 CLI --check-path 空串/纯引号/非字符串默认 fail-closed 断言
+        assert command_guard.check_path("")[0] == "deny"
+        assert command_guard.check_path("   ")[0] == "deny"
+        assert command_guard.check_path('""')[0] == "deny"
+        assert command_guard.check_path(None)[0] == "deny"
+        assert command_guard.check_path(123)[0] == "deny"
+        r_cli_empty = subprocess.run(
+            [sys.executable, str(SCRIPTS / "command_guard.py"), "--check-path", ""],
+            capture_output=True, text=True, encoding="utf-8", timeout=10,
+        )
+        assert r_cli_empty.returncode == 2 and json.loads(r_cli_empty.stdout)["decision"] == "deny", r_cli_empty.stdout
         unborn_flag = _mk_temp("ah2_unborn_dis_") / "guard.disable"
         r_block_flag = subprocess.run(
             [sys.executable, str(SCRIPTS / "command_guard.py"), "--disable-flag", str(unborn_flag)],

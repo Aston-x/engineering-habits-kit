@@ -1,5 +1,5 @@
-70d317e72c3366b8872600ba1b0fd5fc0e8efcf0fc6be268ee1f1a76ce8980bf  cross-agent-rules-sync.zip (75442 bytes)
+6eb87582ea11ea08ab8dcaef2bae3878962016c42017cbc984d59505729a2dd4  cross-agent-rules-sync.zip (76877 bytes)
 2288a4cbce00e29007724da8bf0cd19bbb4f73cdffc15c7f3b7f7670500ee3ba  runtime-evidence-debugging.zip (9975 bytes)
 2d71f4f5432974f75448a632922bf1e2c87210b4c3b8e357808c7a3de29d35fd  safe-engineering-verification.zip (12107 bytes)
 23218a84ee529ec8aef014515ef3ee6d4581f0c49455814d50ba1ea1ae3459e8  windows-agent-pitfalls.zip (14324 bytes)
-33b4233e70e94018b0dcf79618d0db3764cb3a92dff3bf20151e97cb89144fb3  skills-all-in-one.zip (133914 bytes)
+65bffa804d0391cacafd5bf55afaea3917cd7a716e828e5ffdbc69ebbecd7471  skills-all-in-one.zip (141073 bytes)

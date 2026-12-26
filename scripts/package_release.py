@@ -11,8 +11,11 @@ import argparse
 import hashlib
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -87,20 +90,13 @@ def validate_skill(skill_dir):
 
 
 def validate_version_consistency(version):
-    """强制校验全仓声明版本号的文件均严格等于 VERSION。"""
+    """强制校验面向用户的声明文件与安装器版本号均严格等于 VERSION（解耦内部脚本注释）。"""
     errors = []
     vtag = f"v{version}"
     must_contain = {
         "README.md": vtag,
         os.path.join("standalone-rules", "AGENTS.core.md"): vtag,
         os.path.join("skills", "cross-agent-rules-sync", "SKILL.md"): vtag,
-        os.path.join("skills", "cross-agent-rules-sync", "references", "architecture-and-distillation.md"): vtag,
-        os.path.join("skills", "cross-agent-rules-sync", "resources", "evals", "E1-E5-rubric.md"): vtag,
-        os.path.join("skills", "cross-agent-rules-sync", "scripts", "sync.py"): vtag,
-        os.path.join("skills", "cross-agent-rules-sync", "scripts", "health_check.py"): vtag,
-        os.path.join("skills", "cross-agent-rules-sync", "scripts", "verify_delta.py"): vtag,
-        os.path.join("skills", "cross-agent-rules-sync", "scripts", "selftest.py"): vtag,
-        os.path.join("skills", "cross-agent-rules-sync", "scripts", "command_guard.py"): vtag,
         "install.sh": version,
         "install.ps1": version,
     }
@@ -219,54 +215,161 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def _is_reparse_or_link(p):
+    """兼容 Windows Python 3.11 NTFS Junction / Symlink 与 POSIX 符号链接检测。"""
+    if os.path.islink(p):
+        return True
+    if hasattr(os.path, "isjunction") and os.path.isjunction(p):
+        return True
+    try:
+        st = os.lstat(p)
+        attrs = getattr(st, "st_file_attributes", 0)
+        if attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _atomic_publish_dir(staging_dir, target_dir):
+    """将已通过全部门禁校验的 staging_dir 原子发布至 target_dir；异常时完整回滚原目录。"""
+    target_abs = os.path.abspath(target_dir)
+    parent_dir = os.path.dirname(target_abs)
+    os.makedirs(parent_dir, exist_ok=True)
+
+    if os.path.lexists(target_abs) and (_is_reparse_or_link(target_abs) or not os.path.isdir(target_abs)):
+        raise RuntimeError(f"发布目标路径非普通实体目录（可能是符号链接/Junction 或普通文件），拒绝覆盖: {target_abs}")
+
+    if not os.path.exists(target_abs):
+        os.replace(staging_dir, target_abs)
+        return
+
+    backup_dir = tempfile.mkdtemp(prefix=".release_backup_", dir=parent_dir)
+    os.rmdir(backup_dir)
+    try:
+        os.rename(target_abs, backup_dir)
+    except OSError:
+        # Windows 下若 target_dir 目录句柄被资源管理器或终端占用，回退至同卷带完整备份的文件级事务切换
+        os.makedirs(backup_dir, exist_ok=True)
+        for entry in os.listdir(target_abs):
+            ep = os.path.join(target_abs, entry)
+            if _is_reparse_or_link(ep):
+                shutil.rmtree(backup_dir, ignore_errors=True)
+                raise RuntimeError(f"发布目标目录内包含符号链接/重解析点条目，拒绝覆盖: {ep}")
+        old_files = [
+            fn for fn in os.listdir(target_abs)
+            if os.path.isfile(os.path.join(target_abs, fn))
+        ]
+        # 阶段 A：纯备份拷贝（尚未触碰 target_abs，若拷贝失败直接清理 backup_dir 并抛错，原目录 100% 不变）
+        try:
+            for fn in old_files:
+                src_f = os.path.join(target_abs, fn)
+                dst_f = os.path.join(backup_dir, fn)
+                shutil.copy2(src_f, dst_f)
+                if os.path.getsize(dst_f) != os.path.getsize(src_f):
+                    raise IOError(f"备份文件大小校验不一致: {fn}")
+        except Exception:
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            raise
+
+        # 阶段 B：文件级替换（仅在此阶段异常时才从已完整验证的 backup_dir 回滚）
+        rollback_failed = False
+        try:
+            new_files = sorted(os.listdir(staging_dir))
+            new_set = set(new_files)
+            for fn in new_files:
+                os.replace(os.path.join(staging_dir, fn), os.path.join(target_abs, fn))
+            for fn in old_files:
+                if fn not in new_set:
+                    os.remove(os.path.join(target_abs, fn))
+        except Exception as replace_exc:
+            try:
+                for cur_fn in list(os.listdir(target_abs)):
+                    cur_p = os.path.join(target_abs, cur_fn)
+                    if os.path.isfile(cur_p) and not _is_reparse_or_link(cur_p):
+                        os.remove(cur_p)
+                for fn in old_files:
+                    shutil.copy2(os.path.join(backup_dir, fn), os.path.join(target_abs, fn))
+            except Exception as rb_exc:
+                rollback_failed = True
+                raise RuntimeError(
+                    f"文件级发布切换失败且自动回滚异常，已保留完整备份目录供恢复: {backup_dir} "
+                    f"(replace_err={replace_exc}; rollback_err={rb_exc})"
+                ) from replace_exc
+            raise
+        finally:
+            if not rollback_failed:
+                shutil.rmtree(backup_dir, ignore_errors=True)
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        return
+
+    try:
+        os.rename(staging_dir, target_abs)
+    except Exception as swap_exc:
+        if not os.path.exists(target_abs) and os.path.exists(backup_dir):
+            try:
+                os.rename(backup_dir, target_abs)
+            except Exception as rb_exc:
+                raise RuntimeError(
+                    f"目录级原子切换失败且回滚重命名异常，已保留原目录备份: {backup_dir} "
+                    f"(swap_err={swap_exc}; rollback_err={rb_exc})"
+                ) from swap_exc
+        raise
+    shutil.rmtree(backup_dir, ignore_errors=True)
+
+
 def build_releases(skill_names, words_path=""):
-    print("3. 打包生成可复现分发压缩包 -> release/")
-    os.makedirs(RELEASE_DIR, exist_ok=True)
-    for old in os.listdir(RELEASE_DIR):
-        p = os.path.join(RELEASE_DIR, old)
-        if os.path.isfile(p):
-            os.remove(p)
-
-    zips = []
-    # 1. 独立单 Skill zip
-    for name in skill_names:
-        out_zip = os.path.join(RELEASE_DIR, f"{name}.zip")
-        with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            add_dir_to_zip(zf, os.path.join(SKILLS_DIR, name), name)
-        zips.append(out_zip)
-
-    # 2. 全技能 + 通用常驻规则全家桶 zip
-    all_zip = os.path.join(RELEASE_DIR, "skills-all-in-one.zip")
-    with zipfile.ZipFile(all_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    print("3. 打包生成可复现分发压缩包（同卷暂存构建 -> 复扫全绿后原子切换至 release/）")
+    parent_dir = os.path.dirname(os.path.abspath(RELEASE_DIR))
+    os.makedirs(parent_dir, exist_ok=True)
+    staging_dir = tempfile.mkdtemp(prefix=".release_staging_", dir=parent_dir)
+    try:
+        zips = []
+        # 1. 独立单 Skill zip（写入暂存区）
         for name in skill_names:
-            add_dir_to_zip(zf, os.path.join(SKILLS_DIR, name), f"skills/{name}")
-        add_dir_to_zip(zf, STANDALONE_DIR, "standalone-rules")
-        for extra in ("VERSION", "agents-map.json", "install.bat", "install.ps1", "install.sh", "README.md"):
-            ep = os.path.join(ROOT, extra)
-            if os.path.isfile(ep):
-                _write_zip_file_repro(zf, ep, extra)
-    zips.append(all_zip)
+            out_zip = os.path.join(staging_dir, f"{name}.zip")
+            with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                add_dir_to_zip(zf, os.path.join(SKILLS_DIR, name), name)
+            zips.append(out_zip)
 
-    manifest_path = os.path.join(RELEASE_DIR, "MANIFEST.sha256.txt")
-    lines = []
-    for zp in zips:
-        digest = sha256_file(zp)
-        size = os.path.getsize(zp)
-        bn = os.path.basename(zp)
-        lines.append(f"{digest}  {bn} ({size} bytes)")
-        print(f"   [已生成] {bn} ({size} B)")
-    with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(lines) + "\n")
+        # 2. 全技能 + 通用常驻规则全家桶 zip（写入暂存区）
+        all_zip = os.path.join(staging_dir, "skills-all-in-one.zip")
+        with zipfile.ZipFile(all_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for name in skill_names:
+                add_dir_to_zip(zf, os.path.join(SKILLS_DIR, name), f"skills/{name}")
+            add_dir_to_zip(zf, STANDALONE_DIR, "standalone-rules")
+            for extra in ("VERSION", "agents-map.json", "install.bat", "install.ps1", "install.sh", "README.md"):
+                ep = os.path.join(ROOT, extra)
+                if os.path.isfile(ep):
+                    _write_zip_file_repro(zf, ep, extra)
+        zips.append(all_zip)
 
-    print("4. 复扫打包产物 (.zip) 内部条目脱敏门禁")
-    for zp in zips:
-        zcmd = [sys.executable, DISTILL_SCRIPT, zp]
-        if words_path:
-            zcmd.extend(["--words", words_path])
-        if not run_check_script(zcmd, f"distill_check.py ({os.path.basename(zp)})"):
-            print(f"   [失败] 打包产物脱敏门禁未通过: {os.path.basename(zp)}")
-            return 1
-    return 0
+        manifest_path = os.path.join(staging_dir, "MANIFEST.sha256.txt")
+        lines = []
+        for zp in zips:
+            digest = sha256_file(zp)
+            size = os.path.getsize(zp)
+            bn = os.path.basename(zp)
+            lines.append(f"{digest}  {bn} ({size} bytes)")
+            print(f"   [暂存生成] {bn} ({size} B)")
+        with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+
+        print("4. 复扫暂存打包产物 (.zip) 内部条目脱敏门禁")
+        for zp in zips:
+            zcmd = [sys.executable, DISTILL_SCRIPT, zp]
+            if words_path:
+                zcmd.extend(["--words", words_path])
+            if not run_check_script(zcmd, f"distill_check.py ({os.path.basename(zp)})"):
+                print(f"   [失败] 打包产物脱敏门禁未通过（已保留原 release/ 未改动）: {os.path.basename(zp)}")
+                return 1
+
+        _atomic_publish_dir(staging_dir, RELEASE_DIR)
+        print("5. 原子切换完成 -> release/")
+        return 0
+    finally:
+        if os.path.exists(staging_dir):
+            shutil.rmtree(staging_dir, ignore_errors=True)
 
 
 def main():

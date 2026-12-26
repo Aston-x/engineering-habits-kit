@@ -1,0 +1,71 @@
+name: Build and Publish Release Assets
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  release:
+    name: Package Reproducible ZIPs & Upload Release Assets
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Verify Git tag matches VERSION file
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          FILE_VER="$(tr -d '\r\n ' < VERSION)"
+          EXPECTED_TAG="v${FILE_VER}"
+          if [ "$TAG_NAME" != "$EXPECTED_TAG" ]; then
+            echo "[错误] 推送标签 ($TAG_NAME) 与 VERSION 文件 ($EXPECTED_TAG) 不一致，拒绝发版。" >&2
+            exit 1
+          fi
+          echo "[通过] 标签与 VERSION 一致: $TAG_NAME"
+
+      - name: Build and verify reproducible release archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/package_release.py
+          test -s release/MANIFEST.sha256.txt
+          skill_count="$(find skills -mindepth 1 -maxdepth 1 -type d ! -name '__pycache__' | wc -l | tr -d ' ')"
+          expected_zips="$((skill_count + 1))"
+          zip_count="$(ls -1 release/*.zip 2>/dev/null | wc -l | tr -d ' ')"
+          if [ "$zip_count" -ne "$expected_zips" ]; then
+            echo "[错误] 预期生成 $expected_zips 个分发 .zip，实际数量: $zip_count" >&2
+            exit 1
+          fi
+
+      - name: Upload release/*.zip and MANIFEST.sha256.txt to GitHub Releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" release/*.zip release/MANIFEST.sha256.txt --clobber
+          else
+            gh release create "$TAG_NAME" release/*.zip release/MANIFEST.sha256.txt \
+              --verify-tag \
+              --title "$TAG_NAME" \
+              --generate-notes
+          fi
