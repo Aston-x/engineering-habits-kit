@@ -11,7 +11,7 @@ if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
 set "PS1_PATH=%SCRIPT_DIR%\install.ps1"
 
 if not exist "%PS1_PATH%" (
-    echo [错误] 找不到安装核心脚本: %PS1_PATH%
+    echo [ERROR] Installer script not found: %PS1_PATH%
     if defined OLD_CP chcp %OLD_CP% >nul 2>&1
     exit /b 1
 )

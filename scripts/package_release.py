@@ -95,8 +95,12 @@ def validate_version_consistency(version):
     vtag = f"v{version}"
     must_contain = {
         "README.md": vtag,
+        "README.zh-CN.md": vtag,
         os.path.join("standalone-rules", "AGENTS.core.md"): vtag,
+        os.path.join("standalone-rules", "AGENTS.core.en.md"): vtag,
         os.path.join("skills", "cross-agent-rules-sync", "SKILL.md"): vtag,
+        os.path.join("site", "index.html"): vtag,
+        os.path.join("site", "data.js"): version,
         "install.sh": version,
         "install.ps1": version,
     }
@@ -130,6 +134,8 @@ def validate_repo_structure():
 
     for req_p in (
         os.path.join(ROOT, "VERSION"),
+        os.path.join(ROOT, "README.md"),
+        os.path.join(ROOT, "README.zh-CN.md"),
         os.path.join(ROOT, "agents-map.json"),
         os.path.join(ROOT, "LICENSE"),
         os.path.join(ROOT, "install.bat"),
@@ -137,7 +143,13 @@ def validate_repo_structure():
         os.path.join(ROOT, "install.sh"),
         os.path.join(ROOT, ".gitattributes"),
         os.path.join(STANDALONE_DIR, "AGENTS.core.md"),
+        os.path.join(STANDALONE_DIR, "AGENTS.core.en.md"),
+        os.path.join(ROOT, "docs", "agents-commands.md"),
         os.path.join(ROOT, "docs", "china-agents-commands.md"),
+        os.path.join(ROOT, "site", "index.html"),
+        os.path.join(ROOT, "site", "styles.css"),
+        os.path.join(ROOT, "site", "data.js"),
+        os.path.join(ROOT, "site", "app.js"),
     ):
         if not os.path.isfile(req_p) or os.path.getsize(req_p) == 0:
             errors.append(f"缺少必要非空文件: {os.path.relpath(req_p, ROOT)}")
@@ -338,7 +350,7 @@ def build_releases(skill_names, words_path=""):
             for name in skill_names:
                 add_dir_to_zip(zf, os.path.join(SKILLS_DIR, name), f"skills/{name}")
             add_dir_to_zip(zf, STANDALONE_DIR, "standalone-rules")
-            for extra in ("VERSION", "agents-map.json", "install.bat", "install.ps1", "install.sh", "README.md"):
+            for extra in ("VERSION", "agents-map.json", "install.bat", "install.ps1", "install.sh", "README.md", "README.zh-CN.md"):
                 ep = os.path.join(ROOT, extra)
                 if os.path.isfile(ep):
                     _write_zip_file_repro(zf, ep, extra)

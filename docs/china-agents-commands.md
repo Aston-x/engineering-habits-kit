@@ -1,5 +1,7 @@
 # 客户端探测与安装命令参考
 
+[English](agents-commands.md) | 简体中文
+
 仓库地址：`https://github.com/Aston-x/engineering-habits-kit.git`
 
 ## 1. 终端安装与预览命令
@@ -27,14 +29,14 @@ bash install.sh --dry-run
 bash install.sh
 ```
 
-显式指定目标 Agent（Windows 默认当前用户态安装，如需管理员提权请显式传 `-Elevate` / `--elevate`）：
+显式指定目标 Agent 与规则语言（`-Lang` / `--lang` 支持 `auto` / `en` / `zh`，默认按系统区域自动选择，并同时切换 CLI 输出与写入 `AGENTS.core.en.md` / `AGENTS.core.md`；Windows 默认当前用户态安装，如需管理员提权请显式传 `-Elevate` / `--elevate`）：
 
 ```bat
-install.bat -Agents codex,opencode
+install.bat -Agents codex,opencode -Lang zh
 ```
 
 ```bash
-bash install.sh --agents codex,opencode
+bash install.sh --agents codex,opencode --lang zh
 ```
 
 ## 2. Agent 探测规则（外置配置）

@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>engineering-habits-kit v2.2.0 — Cross-Agent Rules &amp; Guardrails</title>
+  <meta name="description" content="Cross-agent engineering rules sync, fail-closed command/path guardrails, diff-scoped verification, and multi-terminal installers for AI coding agents." />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("ehkit_theme");
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var theme = saved === "light" || saved === "dark" ? saved : (prefersDark ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+          <rect x="2" y="2" width="60" height="60" rx="14" fill="#171412" stroke="#3c322a" stroke-width="2.5"></rect>
+          <path d="M32 12 L48 18 V32 C48 42.5 41.2 49.4 32 53 C22.8 49.4 16 42.5 16 32 V18 Z" fill="none" stroke="#e3b86e" stroke-width="3" stroke-linejoin="round"></path>
+          <path d="M24 27 H40 M24 33 H35 M24 39 H40" stroke="#f4ecdc" stroke-width="2.6" stroke-linecap="round"></path>
+        </svg>
+        <span>engineering-habits-kit</span>
+        <span class="version-pill" id="versionPill">v2.2.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#install" data-i18n="navInstall">Install Builder</a>
+        <a href="#guard" data-i18n="navGuard">Guard Explorer</a>
+        <a href="#modules" data-i18n="navModules">Rules &amp; Skills</a>
+        <a href="#boundaries" data-i18n="navBoundaries">Security Boundaries</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button type="button" class="btn btn-sm" id="langToggle" aria-label="Switch language">简体中文</button>
+        <button type="button" class="btn btn-sm" id="themeToggle" aria-label="Toggle color theme">Light</button>
+        <a class="btn btn-sm btn-primary" href="https://github.com/Aston-x/engineering-habits-kit" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <div class="hero-grid">
+          <div>
+            <div class="eyebrow">
+              <span class="eyebrow-dot" aria-hidden="true"></span>
+              <span data-i18n="eyebrow">CROSS-AGENT ENGINEERING BACKBONE · MIT LICENSE</span>
+            </div>
+            <h1 data-i18n="heroTitle">Shared engineering rules and fail-closed guardrails for AI coding agents.</h1>
+            <p class="hero-lead" data-i18n="heroLead">
+              Maintain one rule baseline, deploy safely across 13 agent clients with transactional rollback, and verify risky commands, write paths, and code diffs via standalone Python CLI tools.
+            </p>
+            <div class="hero-cta">
+              <a class="btn btn-primary" href="#install" data-i18n="ctaInstall">Build Install Command</a>
+              <a class="btn" href="#guard" data-i18n="ctaGuard">Inspect Guard Rules</a>
+              <a class="btn" href="https://github.com/Aston-x/engineering-habits-kit/releases" target="_blank" rel="noopener noreferrer" data-i18n="ctaReleases">v2.2.0 Releases</a>
+            </div>
+            <p class="hero-note" data-i18n="heroNote">
+              Core reusable backbone only — no host-specific plugins or personal style preferences.
+            </p>
+          </div>
+
+          <div class="arch-card" aria-label="Architecture diagram">
+            <p class="arch-title" data-i18n="archTitle">Single-Source Architecture</p>
+            <svg class="arch-diagram" viewBox="0 0 460 280" role="img" aria-label="Single source to installers to 13 agents and independent CLI guards">
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"></path>
+                </marker>
+              </defs>
+
+              <rect x="14" y="14" width="432" height="62" rx="10" fill="var(--bg-muted)" stroke="var(--border-strong)" stroke-width="1.2"></rect>
+              <text x="28" y="37" fill="var(--accent)" font-size="11" font-weight="700" font-family="ui-monospace, monospace">SINGLE SOURCE OF TRUTH (v2.2.0)</text>
+              <text x="28" y="59" fill="var(--fg)" font-size="12" font-family="ui-monospace, monospace">AGENTS.core.{en,zh}.md · 4 Skills · agents-map.json · VERSION</text>
+
+              <line x1="125" y1="76" x2="125" y2="108" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arrow)"></line>
+              <line x1="335" y1="76" x2="335" y2="108" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arrow)"></line>
+
+              <rect x="14" y="112" width="208" height="72" rx="10" fill="var(--bg)" stroke="var(--border)" stroke-width="1.2"></rect>
+              <text x="28" y="135" fill="var(--fg)" font-size="12.5" font-weight="700" font-family="system-ui, sans-serif">Installers (--lang en|zh)</text>
+              <text x="28" y="155" fill="var(--fg-muted)" font-size="11" font-family="ui-monospace, monospace">install.{bat,ps1,sh}</text>
+              <text x="28" y="172" fill="var(--fg-muted)" font-size="11" font-family="system-ui, sans-serif">Backup rotate + tx rollback</text>
+
+              <rect x="238" y="112" width="208" height="72" rx="10" fill="var(--bg)" stroke="var(--accent)" stroke-width="1.2"></rect>
+              <text x="252" y="135" fill="var(--accent)" font-size="12.5" font-weight="700" font-family="system-ui, sans-serif">Independent CLI Gates</text>
+              <text x="252" y="155" fill="var(--fg-muted)" font-size="11" font-family="ui-monospace, monospace">command_guard · verify_delta</text>
+              <text x="252" y="172" fill="var(--fg-muted)" font-size="11" font-family="system-ui, sans-serif">fail-closed · diff anti-stub</text>
+
+              <line x1="125" y1="184" x2="125" y2="210" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arrow)"></line>
+              <line x1="335" y1="184" x2="335" y2="210" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arrow)"></line>
+
+              <rect x="14" y="214" width="432" height="52" rx="10" fill="var(--bg-muted)" stroke="var(--border-strong)" stroke-width="1.2"></rect>
+              <text x="28" y="236" fill="var(--fg)" font-size="12" font-weight="700" font-family="system-ui, sans-serif">13 Target Agents + Local PreToolUse / CI Verification</text>
+              <text x="28" y="254" fill="var(--fg-muted)" font-size="11" font-family="ui-monospace, monospace">Antigravity · Codex · OpenCode · Cursor · Windsurf · DSH · +7</text>
+            </svg>
+          </div>
+        </div>
+
+        <div class="metrics-strip" id="metricsStrip"></div>
+      </div>
+    </section>
+
+    <section class="section" id="install">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2 data-i18n="installTitle">Interactive Install Command Builder</h2>
+            <p class="section-desc" data-i18n="installDesc">
+              Generate copy-ready preview and install commands tailored to your OS shell, rule language, and target agents.
+            </p>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="builder-grid">
+            <div>
+              <div class="control-group">
+                <span class="control-label" data-i18n="lblShell">Operating System / Shell</span>
+                <div class="seg-group" id="shellGroup">
+                  <button type="button" class="seg-btn active" data-shell="cmd">Windows CMD</button>
+                  <button type="button" class="seg-btn" data-shell="ps">Windows PowerShell</button>
+                  <button type="button" class="seg-btn" data-shell="bash">macOS / Linux / Git Bash</button>
+                </div>
+              </div>
+
+              <div class="control-group">
+                <span class="control-label" data-i18n="lblLang">Core Rules &amp; CLI Language (--lang)</span>
+                <div class="seg-group" id="ruleLangGroup">
+                  <button type="button" class="seg-btn active" data-rulelang="en" data-i18n="langEn">English (AGENTS.core.en.md)</button>
+                  <button type="button" class="seg-btn" data-rulelang="zh" data-i18n="langZh">简体中文 (AGENTS.core.md)</button>
+                  <button type="button" class="seg-btn" data-rulelang="auto" data-i18n="langAuto">Auto (system locale)</button>
+                </div>
+              </div>
+
+              <div class="control-group">
+                <span class="control-label" data-i18n="lblScope">Target Agents</span>
+                <div class="seg-group" id="scopeGroup">
+                  <button type="button" class="seg-btn active" data-scope="auto" data-i18n="scopeAuto">Auto-detect installed</button>
+                  <button type="button" class="seg-btn" data-scope="all" data-i18n="scopeAll">All 13 agents</button>
+                  <button type="button" class="seg-btn" data-scope="custom" data-i18n="scopeCustom">Custom pick</button>
+                </div>
+                <div class="agent-chips hidden" id="agentChips"></div>
+              </div>
+
+              <div class="control-group">
+                <span class="control-label" data-i18n="lblOptions">Safety Options</span>
+                <div class="check-row">
+                  <label class="check-item">
+                    <input type="checkbox" id="optDryRun" checked />
+                    <span data-i18n="optDryRun">Include read-only dry-run preview first</span>
+                  </label>
+                  <label class="check-item">
+                    <input type="checkbox" id="optKeepSync" />
+                    <span data-i18n="optKeepSync">Preserve existing sync.py managed blocks (--keep-sync-managed)</span>
+                  </label>
+                  <label class="check-item" id="elevateWrap">
+                    <input type="checkbox" id="optElevate" />
+                    <span data-i18n="optElevate">Request UAC elevation (-Elevate, Windows only)</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="control-group">
+                <label class="control-label" for="customHomeInput" data-i18n="lblHome">Optional Custom Home (--home / -HomeOverride)</label>
+                <input type="text" class="text-input" id="customHomeInput" placeholder="Leave empty to use current user home" />
+              </div>
+            </div>
+
+            <div>
+              <div class="code-card">
+                <div class="code-bar">
+                  <div class="code-tabs">
+                    <button type="button" class="code-tab active" data-codetab="install" data-i18n="tabInstallCmd">Install Commands</button>
+                    <button type="button" class="code-tab" data-codetab="verify" data-i18n="tabVerifyCmd">1-Min Verify</button>
+                  </div>
+                  <button type="button" class="copy-btn" id="copyCmdBtn" data-i18n="copyBtn">Copy</button>
+                </div>
+                <pre class="code-pre" id="generatedCmd"></pre>
+                <div class="code-foot" id="codeFoot"></div>
+              </div>
+            </div>
+          </div>
+
+          <h3 class="sub-heading" data-i18n="agentsTableTitle">Detected / Selected Agent Targets</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="thAgent">Agent</th>
+                  <th data-i18n="thMode">Mode</th>
+                  <th data-i18n="thRule">Rule Path</th>
+                  <th data-i18n="thSkill">Skill Directory</th>
+                  <th data-i18n="thProbes">Auto-Detection Probes</th>
+                </tr>
+              </thead>
+              <tbody id="agentsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="guard">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2 data-i18n="guardTitle">command_guard.py Rule Explorer</h2>
+            <p class="section-desc" data-i18n="guardDesc">
+              Inspect how the fail-closed command and path guardrail classifies commands, nested shells, Windows extended prefixes, and NTFS alternate data streams.
+            </p>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="guard-banner" data-i18n="guardDisclaimer">
+            Browser-side rule preview aligned with the 58 shared fixtures. Real enforcement runs locally via Python CLI or a client PreToolUse hook.
+          </div>
+
+          <div class="control-group">
+            <div class="seg-group" id="guardModeGroup">
+              <button type="button" class="seg-btn active" data-gmode="cmd" data-i18n="modeCmd">Command (--check-cmd)</button>
+              <button type="button" class="seg-btn" data-gmode="path" data-i18n="modePath">Write Path (--check-path)</button>
+            </div>
+          </div>
+
+          <div class="guard-input-row">
+            <input type="text" class="text-input" id="guardInput" value="git push --force origin main" />
+            <button type="button" class="btn btn-primary" id="guardEvalBtn" data-i18n="guardEvalBtn">Check</button>
+          </div>
+
+          <div class="preset-row" id="guardPresets"></div>
+
+          <div class="guard-result" id="guardResult">
+            <div class="guard-result-top">
+              <span class="pill pill-deny" id="guardDecisionBadge">DENY</span>
+              <span class="mono" id="guardExitCode"></span>
+            </div>
+            <p class="guard-reason" id="guardReason"></p>
+            <div class="guard-cli-box">
+              <code id="guardLocalCli"></code>
+              <button type="button" class="copy-btn" id="copyGuardCliBtn" data-i18n="copyBtn">Copy</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="modules">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2 data-i18n="modulesTitle">Rules, Skills &amp; Release History</h2>
+            <p class="section-desc" data-i18n="modulesDesc">
+              Everything included in the v2.2.0 reusable backbone—zero external runtime dependencies beyond Python 3 standard library.
+            </p>
+          </div>
+        </div>
+
+        <div class="tab-bar" id="moduleTabs" role="tablist">
+          <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-mtab="rules" data-i18n="tabRules">9 Core + 4 Review Rules</button>
+          <button type="button" class="seg-btn" role="tab" aria-selected="false" data-mtab="skills" data-i18n="tabSkills">4 Skills &amp; 8 CLI Scripts</button>
+          <button type="button" class="seg-btn" role="tab" aria-selected="false" data-mtab="releases" data-i18n="tabReleases">Changelog &amp; Releases</button>
+        </div>
+
+        <div id="modulePanel"></div>
+      </div>
+    </section>
+
+    <section class="section" id="boundaries">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2 data-i18n="boundariesTitle">Explicit Security Boundaries</h2>
+            <p class="section-desc" data-i18n="boundariesDesc">
+              Clear statements on what engineering-habits-kit enforces and where host-level or OS-level controls are still required.
+            </p>
+          </div>
+        </div>
+
+        <div class="cards-grid" id="boundariesGrid"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong class="mono">engineering-habits-kit v2.2.0</strong>
+        <div data-i18n="footerMaint">MIT License · Personally maintained; compatibility across all OS, terminal, and agent versions is not guaranteed.</div>
+      </div>
+      <div class="footer-links" id="footerLinks"></div>
+    </div>
+  </footer>
+
+  <script src="./data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

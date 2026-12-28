@@ -43,12 +43,16 @@ jobs:
       - name: Run fail-closed sanitization gate
         run: python skills/cross-agent-rules-sync/scripts/distill_check.py . --no-zip --skip-gitignored
 
-      - name: Dry-run Windows installer
+      - name: Dry-run Windows installer (EN & ZH)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: pwsh -NoProfile -File install.ps1 -DryRun
+        run: |
+          pwsh -NoProfile -File install.ps1 -DryRun -Lang en
+          pwsh -NoProfile -File install.ps1 -DryRun -Lang zh
 
-      - name: Dry-run POSIX installer
+      - name: Dry-run POSIX installer (EN & ZH)
         if: runner.os == 'Linux'
         shell: bash
-        run: bash install.sh --dry-run
+        run: |
+          bash install.sh --dry-run --lang en
+          bash install.sh --dry-run --lang zh

@@ -13,6 +13,7 @@ param(
     [string]$LogFile = "",
     [string[]]$Agents = @("auto"),
     [string]$HomeOverride = "",
+    [string]$Lang = "auto",
     [switch]$KeepSyncManaged,
     [switch]$Help,
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -47,23 +48,68 @@ if ($RawExtraArgs -and $RawExtraArgs.Count -gt 0) {
                 $HomeOverride = [string]$RawExtraArgs[$i + 1]; $i += 2; continue
             }
             "--log-file" {
-                if ($i + 1 -ge $RawExtraArgs.Count) { throw "参数 --log-file 缺少取值" }
+                if ($i + 1 -ge $RawExtraArgs.Count) { throw "参数 --log-file 缺少取值 / missing value for --log-file" }
                 $LogFile = [string]$RawExtraArgs[$i + 1]; $i += 2; continue
             }
+            "--lang" {
+                if ($i + 1 -ge $RawExtraArgs.Count) { throw "参数 --lang 缺少取值 / missing value for --lang" }
+                $Lang = [string]$RawExtraArgs[$i + 1]; $i += 2; continue
+            }
             default {
-                throw "无法识别的参数: $tok（使用 -Help 或 --help 查看用法）"
+                throw "无法识别的参数 / unknown argument: $tok (-Help / --help)"
             }
         }
     }
 }
 
+function Resolve-UiLang {
+    param([string]$Requested)
+    $raw = if ($null -eq $Requested) { "auto" } else { $Requested.Trim().ToLowerInvariant() }
+    if (-not $raw -or $raw -eq "auto") {
+        $probe = @($env:LC_ALL, $env:LANG)
+        try { $probe += [System.Globalization.CultureInfo]::CurrentUICulture.Name } catch {}
+        foreach ($p in $probe) {
+            if ($p -and $p.Trim().ToLowerInvariant().StartsWith("zh")) { return "zh" }
+        }
+        return "en"
+    }
+    if ($raw -eq "en" -or $raw.StartsWith("en-") -or $raw.StartsWith("en_")) { return "en" }
+    if ($raw -eq "zh" -or $raw.StartsWith("zh-") -or $raw.StartsWith("zh_")) { return "zh" }
+    [Console]::Error.WriteLine("[ERROR] Invalid -Lang/--lang value: '$Requested' (expected: auto, en, zh)")
+    exit 2
+}
+
+$UiLang = Resolve-UiLang -Requested $Lang
+function Msg {
+    param([string]$Zh, [string]$En)
+    if ($UiLang -eq "en") { return $En }
+    return $Zh
+}
+
 if ($Help) {
-    Write-Output @"
+    if ($UiLang -eq "en") {
+        Write-Output @"
+engineering-habits-kit -- Windows Installer Usage:
+  .\install.bat [options]          Recommended entry (handles codepage & argument forwarding, current-user mode by default)
+  .\install.ps1 [options]          Run directly via PowerShell
+
+Options (supports both -Xxx and --xxx):
+  -Lang / --lang auto|en|zh                 UI language and core rules file (auto=locale, en=AGENTS.core.en.md, zh=AGENTS.core.md)
+  -DryRun / --dry-run                       Read-only preview of detected agents and target paths (no file changes, no elevation)
+  -Agents / --agents auto|all|codex,...     Target agents (default: auto; rules defined in agents-map.json)
+  -HomeOverride / --home <path>             Override target user home directory
+  -KeepSyncManaged / --keep-sync-managed    Skip files managed by external sync.py markers instead of replacing
+  -Elevate / --elevate                      Explicitly request UAC elevation (default: current-user mode)
+  -NoElevate / --no-elevate                 Explicitly stay in current-user mode
+"@
+    } else {
+        Write-Output @"
 工程纪律与排障技能套件 —— Windows 安装器用法：
   .\install.bat [参数]            推荐入口（自动处理代码页与参数透传，默认当前用户态安装）
   .\install.ps1 [参数]            直接通过 PowerShell 安装
 
 常用参数（兼容 --xxx 与 -Xxx）：
+  -Lang / --lang auto|en|zh                 输出语言与写入的核心规则版本（auto=按系统区域，en=英文规则，zh=中文规则）
   -DryRun / --dry-run                       仅预览探测结果与拟写入路径，不修改文件且不提权
   -Agents / --agents auto|all|codex,...     指定目标 Agent（默认 auto，规则见 agents-map.json）
   -HomeOverride / --home <路径>             覆盖默认目标用户主目录
@@ -71,6 +117,7 @@ if ($Help) {
   -Elevate / --elevate                      显式请求管理员提权安装（默认当前用户态安装）
   -NoElevate / --no-elevate                 显式禁用提权，保持当前用户态安装（兼容旧参数）
 "@
+    }
     exit 0
 }
 
@@ -96,12 +143,13 @@ $IsAdmin = Test-IsAdmin
 if ($Elevate -and -not $IsAdmin -and -not $NoElevate -and -not $DryRun -and -not $LogFile) {
     $tempLog = Join-Path $env:TEMP ("habits_install_" + [Guid]::NewGuid().ToString("N") + ".log")
     $effectiveHome = if ($HomeOverride) { $HomeOverride } else { $env:USERPROFILE }
-    $elevArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Quote-Arg $MyInvocation.MyCommand.Path), "-LogFile", (Quote-Arg $tempLog), "-HomeOverride", (Quote-Arg $effectiveHome))
+    $elevArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Quote-Arg $MyInvocation.MyCommand.Path), "-LogFile", (Quote-Arg $tempLog), "-HomeOverride", (Quote-Arg $effectiveHome), "-Lang", (Quote-Arg $UiLang))
     if ($Agents -and $Agents.Count -gt 0) { $elevArgs += @("-Agents", (Quote-Arg ($Agents -join ","))) }
+    if ($KeepSyncManaged) { $elevArgs += "-KeepSyncManaged" }
 
     $pwshCmd = Get-Command pwsh.exe -ErrorAction SilentlyContinue
     $elevExe = if ($pwshCmd -and $pwshCmd.Source) { $pwshCmd.Source } else { "powershell.exe" }
-    Write-Output "[提示] 正在尝试提权安装（取消 UAC 或受策略限制将自动降级为当前用户级安装）..."
+    Write-Output (Msg "[提示] 正在尝试提权安装（取消 UAC 或受策略限制将自动降级为当前用户级安装）..." "[INFO] Requesting UAC elevation (canceling or policy denial falls back to current-user mode)...")
     try {
         $proc = Start-Process -FilePath $elevExe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList $elevArgs
         if (Test-Path -LiteralPath $tempLog) {
@@ -118,7 +166,7 @@ if ($Elevate -and -not $IsAdmin -and -not $NoElevate -and -not $DryRun -and -not
         # 提权进程已启动但未写回日志：直接透传退出码，避免重复执行
         exit $(if ($null -ne $proc.ExitCode) { [int]$proc.ExitCode } else { 1 })
     } catch {
-        Write-Output "[提示] 自动提权未通过或被环境策略拒绝，降级为当前用户级安装..."
+        Write-Output (Msg "[提示] 自动提权未通过或被环境策略拒绝，降级为当前用户级安装..." "[INFO] Elevation declined or blocked by policy; falling back to current-user mode...")
     }
 }
 
@@ -707,7 +755,7 @@ function Get-AgentDetectionReason {
                 $anyItem = Get-ChildItem -LiteralPath $full -Force -ErrorAction SilentlyContinue | Select-Object -First 1
                 if (-not $anyItem) { continue }
             }
-            return "标志路径: $full"
+            return (Msg "标志路径: " "probe path: ") + $full
         }
     }
     if (-not $HomeOverride) {
@@ -715,7 +763,7 @@ function Get-AgentDetectionReason {
             if (-not $cmdName) { continue }
             $found = Get-Command $cmdName -ErrorAction SilentlyContinue
             if ($found -and $found.Source) {
-                return "命令: $($found.Source)"
+                return (Msg "命令: " "command: ") + $found.Source
             }
         }
     }
@@ -724,7 +772,7 @@ function Get-AgentDetectionReason {
         if (Test-Path -LiteralPath $nd -PathType Container) {
             $firstItem = Get-ChildItem -LiteralPath $nd -Force -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($firstItem) {
-                return "非空目录: $nd"
+                return (Msg "非空目录: " "non-empty dir: ") + $nd
             }
         }
     }
@@ -735,18 +783,19 @@ try {
     # 1. 读源资产与通用 Agent 映射清单
     $VersionPath = Join-Path $RepoRoot "VERSION"
     $AgentsMapPath = Join-Path $RepoRoot "agents-map.json"
-    $CoreRulePath = Join-Path $RepoRoot "standalone-rules\AGENTS.core.md"
+    $CoreRuleRel = if ($UiLang -eq "en") { "standalone-rules\AGENTS.core.en.md" } else { "standalone-rules\AGENTS.core.md" }
+    $CoreRulePath = Join-Path $RepoRoot $CoreRuleRel
     $SkillsSrc = Join-Path $RepoRoot "skills"
 
-    if (-not (Test-Path -LiteralPath $AgentsMapPath)) { throw "缺少 agents-map.json" }
-    if (-not (Test-Path -LiteralPath $CoreRulePath)) { throw "缺少 standalone-rules\AGENTS.core.md" }
+    if (-not (Test-Path -LiteralPath $AgentsMapPath)) { throw (Msg "缺少 agents-map.json" "Missing agents-map.json") }
+    if (-not (Test-Path -LiteralPath $CoreRulePath)) { throw (Msg ("缺少 " + $CoreRuleRel) ("Missing " + $CoreRuleRel)) }
 
-    $AppVer = if (Test-Path -LiteralPath $VersionPath) { (Read-Utf8Safe -Path $VersionPath).Trim() } else { "2.1.3" }
+    $AppVer = if (Test-Path -LiteralPath $VersionPath) { (Read-Utf8Safe -Path $VersionPath).Trim() } else { "2.2.0" }
     $AgentsMap = Read-Utf8Safe -Path $AgentsMapPath | ConvertFrom-Json
     $CoreRuleText = Read-Utf8Safe -Path $CoreRulePath
 
-    Write-Log ("=== 工程纪律与排障技能套件安装报告 (v{0}) ===" -f $AppVer)
-    Write-Log ("模式: {0} | 权限: {1} | 目标主目录: {2}" -f ($(if ($DryRun) { "DryRun 只读预览" } else { "执行安装" }), $(if ($IsAdmin) { "管理员提权模式" } else { "当前用户模式" }), $TargetHome))
+    Write-Log ((Msg "=== 工程纪律与排障技能套件安装报告 (v{0}) ===" "=== engineering-habits-kit Installer Report (v{0}) ===") -f $AppVer)
+    Write-Log ((Msg "模式: {0} | 语言: {1} ({2}) | 权限: {3} | 目标主目录: {4}" "Mode: {0} | Lang: {1} ({2}) | Scope: {3} | Target Home: {4}") -f $(if ($DryRun) { Msg "DryRun 只读预览" "DryRun (read-only)" } else { Msg "执行安装" "Install" }), $UiLang, $CoreRuleRel, $(if ($IsAdmin) { Msg "管理员提权模式" "Elevated" } else { Msg "当前用户模式" "Current user" }), $TargetHome)
 
     # 2. 按 agents-map.json 严格探测（空目录不会误判，不保底写入 .gemini）
     $AgentDefs = @()
@@ -785,31 +834,31 @@ try {
         }
     }
 
-    Write-Log ("探测结果（目标 {0} 个）:" -f $TargetAgents.Count)
+    Write-Log ((Msg "探测结果（目标 {0} 个）:" "Detected targets ({0}):") -f $TargetAgents.Count)
     if ($TargetAgents.Count -eq 0) {
-        Write-Log "  未自动探测到满足标志条件的已安装 Agent；仅向通用目录 ~/.agents/skills/ 部署 Skill（可用 -Agents <id> 显式指定或编辑 agents-map.json）。"
+        Write-Log (Msg "  未自动探测到满足标志条件的已安装 Agent；仅向通用目录 ~/.agents/skills/ 部署 Skill（可用 -Agents <id> 显式指定或编辑 agents-map.json）。" "  No installed agent matched probe markers; deploying skills only to ~/.agents/skills/ (use -Agents <id> or edit agents-map.json).")
     } else {
         foreach ($a in $TargetAgents) {
-            $why = if ($a.Reason) { $a.Reason } else { "用户显式指定" }
+            $why = if ($a.Reason) { $a.Reason } else { Msg "用户显式指定" "explicitly selected" }
             Write-Log ("  - {0} ({1}) [{2}]" -f $a.Id, $a.Name, $why)
         }
     }
 
     if ($DryRun) {
         $CommonSkillsDir = Join-Path $TargetHome ".agents\skills"
-        Write-Log ("[预览] 将同步通用技能目录: {0}" -f $CommonSkillsDir)
+        Write-Log ((Msg "[预览] 将同步通用技能目录: {0}" "[PREVIEW] Common skills dir: {0}") -f $CommonSkillsDir)
         foreach ($a in $TargetAgents) {
-            Write-Log ("[预览] {0} -> 规则: {1} | 技能: {2}" -f $a.Id, $a.RulePath, $a.SkillDir)
+            Write-Log ((Msg "[预览] {0} -> 规则: {1} | 技能: {2}" "[PREVIEW] {0} -> Rule: {1} | Skills: {2}") -f $a.Id, $a.RulePath, $a.SkillDir)
             if (Test-Path -LiteralPath $a.RulePath -PathType Leaf) {
                 $oldTxt = Read-Utf8Safe -Path $a.RulePath
                 if ($oldTxt -match $ManagedMarkerRegex) {
-                    $actLbl = if ($KeepSyncManaged) { "跳过（-KeepSyncManaged）" } else { "拟剥离所有旧规则块并覆盖写入唯一新块" }
-                    Write-Log ("[预览·旧规则] {0}: {1}" -f $actLbl, $a.RulePath)
+                    $actLbl = if ($KeepSyncManaged) { Msg "跳过（-KeepSyncManaged）" "skip (-KeepSyncManaged)" } else { Msg "拟剥离所有旧规则块并覆盖写入唯一新块" "strip legacy rule blocks and write single updated block" }
+                    Write-Log ((Msg "[预览·旧规则] {0}: {1}" "[PREVIEW:legacy] {0}: {1}") -f $actLbl, $a.RulePath)
                 }
             }
             foreach ($leg in (Find-LegacySiblingFiles -RulePath $a.RulePath)) {
-                $why = if ($leg.ByName -and $leg.ByMarker) { "旧文件名+旧标记" } elseif ($leg.ByMarker) { "旧规则标记" } else { "旧规则文件名" }
-                Write-Log ("[预览·拟清理旧规则文件] ({0}) {1}" -f $why, $leg.Path)
+                $why = if ($leg.ByName -and $leg.ByMarker) { Msg "旧文件名+旧标记" "legacy name+marker" } elseif ($leg.ByMarker) { Msg "旧规则标记" "legacy marker" } else { Msg "旧规则文件名" "legacy filename" }
+                Write-Log ((Msg "[预览·拟清理旧规则文件] ({0}) {1}" "[PREVIEW:cleanup] ({0}) {1}") -f $why, $leg.Path)
             }
         }
         Flush-And-Exit 0
@@ -840,7 +889,7 @@ try {
             if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $sd $sf.Name) "SKILL.md"))) { $okAll = $false }
         }
         if (-not $okAll) { $Script:HadFailure = $true }
-        Write-Log ("[{0}] 技能集 ({1} 个): {2}" -f ($(if ($okAll) { "已确认" } else { "已失败" }), $SkillFolders.Count, $sd))
+        Write-Log ((Msg "[{0}] 技能集 ({1} 个): {2}" "[{0}] Skills ({1}): {2}") -f ($(if ($okAll) { Msg "已确认" "OK" } else { Msg "已失败" "FAILED" }), $SkillFolders.Count, $sd))
     }
 
     # 4. 清理同目录旧规则并落实目标 Agent 常驻规则（所有客户端一视同仁）
@@ -871,31 +920,31 @@ try {
             if ($bakPath) { Add-TxAction -Kind "restore_file" -Dst $a.RulePath -Bak $bakPath } else { Add-TxAction -Kind "remove_new" -Dst $a.RulePath }
             $ok = Test-Path -LiteralPath $a.RulePath
             if (-not $ok) { $Script:HadFailure = $true }
-            Write-Log ("[{0}] {1} 独立硬规则（完全覆盖）: {2}" -f ($(if ($ok) { "已确认" } else { "已失败" }), $a.Name, $a.RulePath))
+            Write-Log ((Msg "[{0}] {1} 独立硬规则（完全覆盖）: {2}" "[{0}] {1} standalone rule (overwrite): {2}") -f ($(if ($ok) { Msg "已确认" "OK" } else { Msg "已失败" "FAILED" }), $a.Name, $a.RulePath))
         } else {
             $st = Upsert-RuleMarkerBlock -TargetPath $a.RulePath -CoreText $CoreRuleText
             if ($st -eq "SKIPPED_SYNC") {
-                Write-Log ("[已跳过] {0} 硬规则（-KeepSyncManaged）: {1}" -f $a.Name, $a.RulePath)
+                Write-Log ((Msg "[已跳过] {0} 硬规则（-KeepSyncManaged）: {1}" "[SKIPPED] {0} rule (-KeepSyncManaged): {1}") -f $a.Name, $a.RulePath)
             } else {
                 $readBack = Read-Utf8Safe -Path $a.RulePath
                 $ok = $readBack -match "BEGIN: engineering-habits-core"
                 if (-not $ok) { $Script:HadFailure = $true }
-                Write-Log ("[{0}] {1} 常驻硬规则 ({2}): {3}" -f ($(if ($ok) { "已确认" } else { "已失败" }), $a.Name, $st, $a.RulePath))
+                Write-Log ((Msg "[{0}] {1} 常驻硬规则 ({2}): {3}" "[{0}] {1} marker rule ({2}): {3}") -f ($(if ($ok) { Msg "已确认" "OK" } else { Msg "已失败" "FAILED" }), $a.Name, $st, $a.RulePath))
             }
         }
     }
 
     # 核心安装阶段校验通过则提交事务；否则立刻逆序回滚全部核心改动
     if ($Script:HadFailure) {
-        throw "核心安装阶段存在失败项，触发整事务回滚"
+        throw (Msg "核心安装阶段存在失败项，触发整事务回滚" "Core installation reported failures; triggering full rollback")
     }
     $Script:CoreCommitted = $true
 
     Write-Log ""
-    Write-Log ($(if ($Script:HadFailure) { "=== 安装完成（存在失败项，请检查上方 [已失败] 记录） ===" } else { "=== 安装完成 ===" }))
+    Write-Log ($(if ($Script:HadFailure) { Msg "=== 安装完成（存在失败项，请检查上方 [已失败] 记录） ===" "=== Installation finished with errors (see [FAILED] lines above) ===" } else { Msg "=== 安装完成 ===" "=== Installation complete ===" }))
     Rotate-Backups -Keep 4
     if (Test-Path -LiteralPath $BackupRoot) {
-        Write-Log ("  - 自动备份位置：{0}（最多保留最近 4 份）" -f $BackupRoot)
+        Write-Log ((Msg "  - 自动备份位置：{0}（最多保留最近 4 份）" "  - Backup directory: {0} (keeps latest 4 snapshots)") -f $BackupRoot)
     }
 
     Flush-And-Exit $(if ($Script:HadFailure) { 1 } else { 0 })
@@ -905,8 +954,8 @@ try {
     }
     if ($Script:RollbackFailed -and -not $Script:RollbackFailureReported) {
         $Script:RollbackFailureReported = $true
-        Write-Log "[回滚失败] 存在重解析点/符号链接或备份未能自动恢复，请执行上方输出的手工恢复命令！"
+        Write-Log (Msg "[回滚失败] 存在重解析点/符号链接或备份未能自动恢复，请执行上方输出的手工恢复命令！" "[ROLLBACK FAILED] Some symlink/reparse or backup entries could not be restored; run the manual recovery command above!")
     }
-    Write-Log ("[已失败] 安装中断: {0}" -f $_.Exception.Message)
+    Write-Log ((Msg "[已失败] 安装中断: {0}" "[FAILED] Installation aborted: {0}") -f $_.Exception.Message)
     Flush-And-Exit $(if ($Script:RollbackFailed) { 2 } else { 1 })
 }

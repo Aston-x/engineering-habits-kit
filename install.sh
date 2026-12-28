@@ -4,29 +4,76 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AGENTS="auto"
 HOME_OVERRIDE=""
+LANG_MODE="auto"
 DRY_RUN=0
 KEEP_SYNC_MANAGED=0
 HAD_FAILURE=0
+SHOW_HELP=0
+
+resolve_ui_lang() {
+  local raw
+  raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$raw" in
+    ""|auto)
+      local loc
+      loc="$(printf '%s' "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" | tr '[:upper:]' '[:lower:]')"
+      case "$loc" in
+        zh*) UI_LANG="zh" ;;
+        *) UI_LANG="en" ;;
+      esac
+      ;;
+    en|en-*|en_*) UI_LANG="en" ;;
+    zh|zh-*|zh_*) UI_LANG="zh" ;;
+    *)
+      echo "[ERROR] Invalid --lang value: '$1' (expected: auto, en, zh)" >&2
+      exit 2
+      ;;
+  esac
+}
+
+msg() {
+  if [ "$UI_LANG" = "en" ]; then
+    printf '%s' "$2"
+  else
+    printf '%s' "$1"
+  fi
+}
 
 usage() {
-  cat <<'EOF'
+  if [ "$UI_LANG" = "en" ]; then
+    cat <<'EOF'
+engineering-habits-kit -- macOS / Linux / Git Bash Installer Usage:
+  bash install.sh [options]
+
+Options:
+  --lang auto|en|zh            UI language and core rules file (auto=locale, en=AGENTS.core.en.md, zh=AGENTS.core.md)
+  --dry-run                    Read-only preview of detected agents and target paths (no file changes)
+  --agents auto|all|codex,...  Target agents (default: auto; rules defined in agents-map.json)
+  --home <path>                Override target user home directory
+  --keep-sync-managed          Skip files managed by external sync.py markers instead of replacing
+  -h, --help                   Show this help message
+EOF
+  else
+    cat <<'EOF'
 工程纪律与排障技能套件 —— macOS / Linux / Git Bash 安装器用法：
   bash install.sh [参数]
 
 常用参数：
+  --lang auto|en|zh            输出语言与写入的核心规则版本（auto=按系统区域，en=英文规则，zh=中文规则）
   --dry-run                    仅预览探测结果与拟写入路径，不修改文件
   --agents auto|all|codex,...  指定目标 Agent（默认 auto，规则见 agents-map.json）
   --home <路径>                覆盖默认目标用户主目录
   --keep-sync-managed          保留外部 sync.py 托管块不覆盖（默认扫出所有旧规则并完全覆盖）
   -h, --help                   显示帮助
 EOF
+  fi
 }
 
 require_value() {
   local opt="$1"
   local remaining="$2"
   if [ "$remaining" -lt 2 ]; then
-    echo "[错误] 参数 $opt 缺少取值。" >&2
+    echo "[ERROR] Missing value for $opt / 参数 $opt 缺少取值。" >&2
     exit 2
   fi
 }
@@ -36,16 +83,34 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY_RUN=1; shift ;;
     --agents) require_value "$1" "$#"; AGENTS="$2"; shift 2 ;;
     --home) require_value "$1" "$#"; HOME_OVERRIDE="$2"; shift 2 ;;
+    --lang) require_value "$1" "$#"; LANG_MODE="$2"; shift 2 ;;
     --keep-sync-managed) KEEP_SYNC_MANAGED=1; shift ;;
-    -h|--help) usage; exit 0 ;;
-    *) echo "[错误] 无法识别的参数: $1（使用 --help 查看用法）" >&2; exit 2 ;;
+    -h|--help) SHOW_HELP=1; shift ;;
+    *) echo "[ERROR] Unknown argument: $1 (use --help) / 无法识别的参数: $1" >&2; exit 2 ;;
   esac
 done
+
+UI_LANG="en"
+resolve_ui_lang "$LANG_MODE"
+
+if [ "$SHOW_HELP" -eq 1 ]; then
+  usage
+  exit 0
+fi
 
 TARGET_HOME="${HOME_OVERRIDE:-$HOME}"
 TS="$(date +%Y%m%d-%H%M%S)_$$"
 BACKUP_ROOT="$TARGET_HOME/.ai-habits-kit/backup/$TS"
-CORE_RULE_FILE="$REPO_ROOT/standalone-rules/AGENTS.core.md"
+if [ "$UI_LANG" = "en" ]; then
+  CORE_RULE_REL="standalone-rules/AGENTS.core.en.md"
+else
+  CORE_RULE_REL="standalone-rules/AGENTS.core.md"
+fi
+CORE_RULE_FILE="$REPO_ROOT/$CORE_RULE_REL"
+if [ ! -f "$CORE_RULE_FILE" ]; then
+  echo "$(msg "[错误] 缺少核心规则文件: $CORE_RULE_FILE" "[ERROR] Missing core rules file: $CORE_RULE_FILE")" >&2
+  exit 1
+fi
 AGENTS_MAP_FILE="$REPO_ROOT/agents-map.json"
 VERSION_FILE="$REPO_ROOT/VERSION"
 SKILLS_SRC="$REPO_ROOT/skills"
@@ -299,12 +364,13 @@ done
 PY_LABEL="${PY_BIN:+$(basename "$PY_BIN")}"
 PY_LABEL="${PY_LABEL:-python3}"
 
-APP_VER="2.1.3"
+APP_VER="2.2.0"
 if [ -f "$VERSION_FILE" ]; then
   APP_VER="$(tr -d '[:space:]' < "$VERSION_FILE")"
 fi
-echo "=== 工程纪律与排障技能套件安装报告 (v${APP_VER}) ==="
-echo "模式: $([ "$DRY_RUN" -eq 1 ] && echo 'DryRun 只读预览' || echo '执行安装') | 目标主目录: $TARGET_HOME"
+echo "$(msg "=== 工程纪律与排障技能套件安装报告 (v${APP_VER}) ===" "=== engineering-habits-kit Installer Report (v${APP_VER}) ===")"
+MODE_TXT="$([ "$DRY_RUN" -eq 1 ] && msg 'DryRun 只读预览' 'DryRun (read-only)' || msg '执行安装' 'Install')"
+echo "$(msg "模式: ${MODE_TXT} | 语言: ${UI_LANG} (${CORE_RULE_REL}) | 目标主目录: ${TARGET_HOME}" "Mode: ${MODE_TXT} | Lang: ${UI_LANG} (${CORE_RULE_REL}) | Target Home: ${TARGET_HOME}")"
 
 # 解析 agents-map.json 并按真实标志路径 / 可执行命令 / 非空目录严格探测
 SELECTED_ROWS=()
@@ -312,10 +378,11 @@ if [ -n "$PY_BIN" ]; then
   while IFS= read -r line; do
     line="${line%$'\r'}"
     [ -n "$line" ] && SELECTED_ROWS+=("$line")
-  done < <("$PY_BIN" - "$AGENTS_MAP_FILE" "$TARGET_HOME" "$AGENTS" "$HOME_OVERRIDE" <<'PYEOF'
+  done < <("$PY_BIN" - "$AGENTS_MAP_FILE" "$TARGET_HOME" "$AGENTS" "$HOME_OVERRIDE" "$UI_LANG" <<'PYEOF'
 import json, os, shutil, sys
 
-map_path, target_home, agents_arg, home_override = sys.argv[1:5]
+map_path, target_home, agents_arg, home_override, ui_lang = sys.argv[1:6]
+is_en = ui_lang == "en"
 data = json.load(open(map_path, "r", encoding="utf-8"))
 want = [x.strip().lower() for x in agents_arg.split(",") if x.strip()] or ["auto"]
 
@@ -337,19 +404,19 @@ def detect_reason(d, base):
                         continue
                 except OSError:
                     continue
-            return f"标志路径: {full}"
+            return f"probe path: {full}" if is_en else f"标志路径: {full}"
     if not home_override:
         for cmd in d.get("probeCmds") or []:
             hit = shutil.which(cmd)
             if hit:
-                return f"命令: {hit}"
+                return f"command: {hit}" if is_en else f"命令: {hit}"
     nd = d.get("probeNonEmptyDir") or ""
     if nd:
         full_d = os.path.join(base, nd)
         if os.path.isdir(full_d):
             try:
                 if any(os.scandir(full_d)):
-                    return f"非空目录: {full_d}"
+                    return f"non-empty dir: {full_d}" if is_en else f"非空目录: {full_d}"
             except OSError:
                 pass
     return ""
@@ -361,7 +428,8 @@ for d in data.get("agents") or []:
     skill_p = os.path.join(base, d["skillDir"])
     reason = detect_reason(d, base)
     if "all" in want or aid in want:
-        why = (reason or "用户显式指定").replace("\t", " ")
+        default_why = "explicitly selected" if is_en else "用户显式指定"
+        why = (reason or default_why).replace("\t", " ")
         print(f"{aid}\t{d['name']}\t{d['ruleKind']}\t{rule_p}\t{skill_p}\t{why}")
     elif "auto" in want and reason:
         print(f"{aid}\t{d['name']}\t{d['ruleKind']}\t{rule_p}\t{skill_p}\t{reason.replace(chr(9), ' ')}")
@@ -371,9 +439,9 @@ else
   echo "[提示] 未检测到可用 Python，跳过自动探测；仅向通用目录 ~/.agents/skills 部署 Skill。"
 fi
 
-echo "探测结果（目标 ${#SELECTED_ROWS[@]} 个）:"
+echo "$(msg "探测结果（目标 ${#SELECTED_ROWS[@]} 个）:" "Detected targets (${#SELECTED_ROWS[@]}):")"
 if [ ${#SELECTED_ROWS[@]} -eq 0 ]; then
-  echo "  未自动探测到满足标志条件的已安装 Agent；仅向通用目录 ~/.agents/skills/ 部署 Skill。"
+  echo "$(msg "  未自动探测到满足标志条件的已安装 Agent；仅向通用目录 ~/.agents/skills/ 部署 Skill。" "  No installed agent matched probe markers; deploying skills only to ~/.agents/skills/.")"
 else
   for row in "${SELECTED_ROWS[@]}"; do
     IFS=$'\t' read -r aid aname akind arule askill areason <<< "$row"
@@ -382,21 +450,26 @@ else
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
-  echo "[预览] 将同步通用技能目录: $TARGET_HOME/.agents/skills"
+  echo "$(msg "[预览] 将同步通用技能目录: $TARGET_HOME/.agents/skills" "[PREVIEW] Common skills dir: $TARGET_HOME/.agents/skills")"
   for row in "${SELECTED_ROWS[@]}"; do
     IFS=$'\t' read -r aid aname akind arule askill areason <<< "$row"
-    echo "[预览] $aid -> 规则: $arule | 技能: $askill"
+    echo "$(msg "[预览] $aid -> 规则: $arule | 技能: $askill" "[PREVIEW] $aid -> Rule: $arule | Skills: $askill")"
     if [ -n "$PY_BIN" ]; then
-      "$PY_BIN" - "$arule" "$KEEP_SYNC_MANAGED" <<'PYEOF'
+      "$PY_BIN" - "$arule" "$KEEP_SYNC_MANAGED" "$UI_LANG" <<'PYEOF'
 import os, re, sys
-rule_p, keep_sync = sys.argv[1], sys.argv[2] == "1"
+rule_p, keep_sync, ui_lang = sys.argv[1], sys.argv[2] == "1", sys.argv[3]
+is_en = ui_lang == "en"
 MARKER_RE = re.compile(r"CORE-RULES-SYNC-BEGIN|BEGIN:\s*engineering-habits|BEGIN:\s*ai-habits|AI-HABITS(?:-RULES)?-BEGIN|rules-sync-begin|managed-by-sync|由 sync\.py 生成|由 sync\.py 维护", re.I)
 LEGACY_NAME_RE = re.compile(r"^(?:00-machine-rules|00-core-rules|00-ai-habits|00-habits|ai-habits.*|engineering-habits.*|core-rules.*|rules-sync.*)\.(?:md|mdc)$", re.I)
 if os.path.isfile(rule_p):
     txt = open(rule_p, "r", encoding="utf-8", errors="replace").read()
     if MARKER_RE.search(txt):
-        lbl = "跳过（--keep-sync-managed）" if keep_sync else "拟剥离所有旧规则块并覆盖写入唯一新块"
-        print(f"[预览·旧规则] {lbl}: {rule_p}")
+        if is_en:
+            lbl = "skip (--keep-sync-managed)" if keep_sync else "strip legacy rule blocks and write single updated block"
+            print(f"[PREVIEW:legacy] {lbl}: {rule_p}")
+        else:
+            lbl = "跳过（--keep-sync-managed）" if keep_sync else "拟剥离所有旧规则块并覆盖写入唯一新块"
+            print(f"[预览·旧规则] {lbl}: {rule_p}")
 d = os.path.dirname(rule_p)
 if os.path.isdir(d):
     cur_abs = os.path.abspath(rule_p)
@@ -414,8 +487,12 @@ if os.path.isdir(d):
             except Exception:
                 pass
         if by_name or by_marker:
-            why = "旧文件名+旧标记" if (by_name and by_marker) else ("旧规则标记" if by_marker else "旧规则文件名")
-            print(f"[预览·拟清理旧规则文件] ({why}) {fp}")
+            if is_en:
+                why = "legacy name+marker" if (by_name and by_marker) else ("legacy marker" if by_marker else "legacy filename")
+                print(f"[PREVIEW:cleanup] ({why}) {fp}")
+            else:
+                why = "旧文件名+旧标记" if (by_name and by_marker) else ("旧规则标记" if by_marker else "旧规则文件名")
+                print(f"[预览·拟清理旧规则文件] ({why}) {fp}")
 PYEOF
     fi
   done
@@ -855,7 +932,7 @@ for sd in "${SKILL_TARGETS[@]}"; do
     copy_dir_clean "${sdir%/}" "$sd/$sname" 1
     [ -f "$sd/$sname/SKILL.md" ] && cnt=$((cnt + 1))
   done
-  echo "[已确认] 技能集 (${cnt} 个): $sd"
+  echo "$(msg "[已确认] 技能集 (${cnt} 个): $sd" "[OK] Skills (${cnt}): $sd")"
 done
 
 # 2. 清理同目录旧规则并落地各 Agent 常驻规则（所有客户端一视同仁）
@@ -868,11 +945,11 @@ for row in "${SELECTED_ROWS[@]}"; do
     res="$(upsert_marker_block "$arule" "$CORE_RULE_FILE")"
   fi
   if [ "$res" = "SKIPPED_SYNC" ]; then
-    echo "[已跳过] $aname 硬规则（--keep-sync-managed）: $arule"
+    echo "$(msg "[已跳过] $aname 硬规则（--keep-sync-managed）: $arule" "[SKIPPED] $aname rule (--keep-sync-managed): $arule")"
   elif [ -f "$arule" ]; then
-    echo "[已确认] $aname 硬规则 ($res): $arule"
+    echo "$(msg "[已确认] $aname 硬规则 ($res): $arule" "[OK] $aname rule ($res): $arule")"
   else
-    echo "[已失败] $aname 硬规则写入失败: $arule"
+    echo "$(msg "[已失败] $aname 硬规则写入失败: $arule" "[FAILED] $aname rule write failed: $arule")"
     HAD_FAILURE=1
   fi
 done
@@ -888,11 +965,11 @@ CORE_COMMITTED=1
 
 echo ""
 if [ "$HAD_FAILURE" -ne 0 ]; then
-  echo "=== 安装完成（存在失败项，请检查上方 [已失败] 记录） ==="
+  echo "$(msg "=== 安装完成（存在失败项，请检查上方 [已失败] 记录） ===" "=== Installation finished with errors (see [FAILED] lines above) ===")"
 else
-  echo "=== 安装完成 ==="
+  echo "$(msg "=== 安装完成 ===" "=== Installation complete ===")"
 fi
 rotate_backups 4
-[ -d "$BACKUP_ROOT" ] && echo "  - 自动备份位置：$BACKUP_ROOT（最多保留最近 4 份）"
+[ -d "$BACKUP_ROOT" ] && echo "$(msg "  - 自动备份位置：$BACKUP_ROOT（最多保留最近 4 份）" "  - Backup directory: $BACKUP_ROOT (keeps latest 4 snapshots)")"
 
 exit "$HAD_FAILURE"
