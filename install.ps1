@@ -741,7 +741,7 @@ try {
     if (-not (Test-Path -LiteralPath $AgentsMapPath)) { throw "缺少 agents-map.json" }
     if (-not (Test-Path -LiteralPath $CoreRulePath)) { throw "缺少 standalone-rules\AGENTS.core.md" }
 
-    $AppVer = if (Test-Path -LiteralPath $VersionPath) { (Read-Utf8Safe -Path $VersionPath).Trim() } else { "2.1.2" }
+    $AppVer = if (Test-Path -LiteralPath $VersionPath) { (Read-Utf8Safe -Path $VersionPath).Trim() } else { "2.1.3" }
     $AgentsMap = Read-Utf8Safe -Path $AgentsMapPath | ConvertFrom-Json
     $CoreRuleText = Read-Utf8Safe -Path $CoreRulePath
 

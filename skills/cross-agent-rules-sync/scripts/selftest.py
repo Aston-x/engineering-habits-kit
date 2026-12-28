@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""engineering-habits-kit v2.1.2 全量自动化回归测试（纯 stdlib，临时目录自回收净增量为 0）。"""
+"""engineering-habits-kit v2.1.3 全量自动化回归测试（纯 stdlib，临时目录自回收净增量为 0）。"""
 
 import atexit
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -34,10 +35,20 @@ def _mk_temp(prefix):
     return p
 
 
+def _rm_readonly(func, path, _exc_info):
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        func(path)
+    except OSError:
+        pass
+
+
 @atexit.register
 def _cleanup():
+    kw = {"onexc": _rm_readonly} if sys.version_info >= (3, 12) else {"onerror": _rm_readonly}
     for d in _TEMP_DIRS:
-        shutil.rmtree(d, ignore_errors=True)
+        if Path(d).exists():
+            shutil.rmtree(d, **kw)
 
 
 def test_distill_fail_closed():
@@ -296,6 +307,118 @@ def test_verify_delta_breaker():
     print("[PASS] verify_delta 增量语法校验/分桶熔断/未跟踪文件检出/锁存解锁 通过")
 
 
+def test_verify_delta_baseline_and_stubs():
+    # 1. 会话基线快照（--save-baseline / --baseline）：过滤既有脏改、检出新增改动、缺失/损坏 fail-closed
+    repo = _mk_temp("ah2_vdbase_")
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "core.autocrlf", "false"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "selftest"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "selftest@example.com"], check=True)
+
+    legacy_py = repo / "legacy.py"
+    legacy_py.write_text(
+        "def old_stub():\n"
+        "    pass\n\n"
+        "def real_fn(x: int) -> int:\n"
+        "    return x + 1\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    subprocess.run(["git", "-C", str(repo), "add", "legacy.py"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+
+    # 会话前既有脏坏文件（语法错误）
+    pre_dirty = repo / "pre_dirty.py"
+    pre_dirty.write_text("def broken_before(\n", encoding="utf-8", newline="\n")
+    base_file = _mk_temp("ah2_vdmeta_") / "baseline.json"
+
+    r_save = subprocess.run(
+        [sys.executable, str(SCRIPTS / "verify_delta.py"), "--root", str(repo), "--save-baseline", str(base_file)],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r_save.returncode == 0 and base_file.is_file(), r_save.stdout + r_save.stderr
+
+    # 跳过既有脏文件，本轮零改动通过
+    r_skip = subprocess.run(
+        [sys.executable, str(SCRIPTS / "verify_delta.py"), "--root", str(repo), "--baseline", str(base_file)],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r_skip.returncode == 0 and "跳过会话前既有脏改 1 个" in r_skip.stdout, r_skip.stdout + r_skip.stderr
+
+    # 缺失或损坏基线按 fail-closed 返回 exit 2
+    r_miss = subprocess.run(
+        [sys.executable, str(SCRIPTS / "verify_delta.py"), "--root", str(repo), "--baseline", str(base_file.parent / "missing.json")],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r_miss.returncode == 2, (r_miss.returncode, r_miss.stdout)
+    corrupt_base = base_file.parent / "corrupt.json"
+    corrupt_base.write_text("{corrupt", encoding="utf-8", newline="\n")
+    r_corr = subprocess.run(
+        [sys.executable, str(SCRIPTS / "verify_delta.py"), "--root", str(repo), "--baseline", str(corrupt_base)],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r_corr.returncode == 2, (r_corr.returncode, r_corr.stdout)
+
+    # 本轮新改动文件若有错误仍被检出
+    new_bad = repo / "new_bad.py"
+    new_bad.write_text("def oops(\n", encoding="utf-8", newline="\n")
+    r_new = subprocess.run(
+        [sys.executable, str(SCRIPTS / "verify_delta.py"), "--root", str(repo), "--baseline", str(base_file)],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r_new.returncode == 1 and "new_bad.py" in r_new.stdout, (r_new.returncode, r_new.stdout)
+    new_bad.unlink()
+
+    # 2. --check-stubs 仅作用于 git diff 新增行：豁免既有空壳、类型注解 ...、Protocol/@overload、except: pass、带单号 TODO(#123)
+    good_addition = (
+        "\nfrom typing import Callable, Protocol, overload\n\n"
+        "class Reader(Protocol):\n"
+        "    def read(self, n: int) -> bytes:\n"
+        "        ...\n\n"
+        "@overload\n"
+        "def pick(x: int) -> int:\n"
+        "    ...\n\n"
+        "@overload\n"
+        "def pick(x: str) -> str:\n"
+        "    ...\n\n"
+        "def pick(x):\n"
+        "    # TODO(#123): expand type narrowing after v2.2\n"
+        "    # TODO(EHK-42) keep tracked ticket clean\n"
+        "    fn: Callable[..., int] = lambda *a: len(a)\n"
+        "    vals: tuple[int, ...] = (1, 2)\n"
+        "    try:\n"
+        "        return x if fn(*vals) else x\n"
+        "    except ValueError:\n"
+        "        pass\n"
+        "    return x\n"
+    )
+    orig_legacy = legacy_py.read_text(encoding="utf-8")
+    legacy_py.write_text(orig_legacy + good_addition, encoding="utf-8", newline="\n")
+    r_ok_stub = subprocess.run(
+        [sys.executable, str(SCRIPTS / "verify_delta.py"), "--root", str(repo), "--baseline", str(base_file), "--check-stubs"],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r_ok_stub.returncode == 0, f"合法代码与既有空壳不应误报: {r_ok_stub.stdout}{r_ok_stub.stderr}"
+
+    # 3. --check-stubs 精准拦截新增空壳函数（pass / ... / raise NotImplementedError）与未追踪占位注释
+    bad_snippets = [
+        ("stub_pass", "\ndef new_empty_pass():\n    pass\n"),
+        ("stub_ellipsis", "\ndef new_empty_ell():\n    ...\n"),
+        ("stub_notimpl", "\ndef new_empty_ni():\n    raise NotImplementedError('later')\n"),
+        ("untracked_todo", "\ndef f_todo():\n    # TO" + "DO: finish later\n    return 1\n"),
+        ("zh_lazy", "\ndef f_zh():\n    # " + "\u5f85\u5b9e\u73b0\n    return 1\n"),
+    ]
+    for label, snippet in bad_snippets:
+        legacy_py.write_text(orig_legacy + snippet, encoding="utf-8", newline="\n")
+        r_bad = subprocess.run(
+            [sys.executable, str(SCRIPTS / "verify_delta.py"), "--root", str(repo), "--baseline", str(base_file), "--check-stubs"],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        assert r_bad.returncode == 1, f"{label} 预期被 --check-stubs 阻断，实得 rc={r_bad.returncode}: {r_bad.stdout}"
+
+    print("[PASS] verify_delta 会话基线快照(fail-closed)/diff新增行空壳与未追踪占位精准门禁 全部通过")
+
+
 def test_command_guard():
     d1, _ = command_guard.check_command("rm -rf /", win_shell_rules=True)
     assert d1 == "deny", d1
@@ -396,7 +519,18 @@ def test_command_guard():
             assert command_guard.check_path(lp + str(junc_p / "new_sub" / "brand_new.txt"), policy={"deny_roots": [str(out_dir)]})[0] == "deny"
             assert command_guard.check_path(lp + str(junc_p / "new_sub" / "brand_new.txt"), policy={"allow_roots": [str(ws_dir)]})[0] == "force_ask"
 
-        print(f"[PASS] command_guard 三级硬门禁/共享夹具({len(cases)}条)/路径边界/自保/Junction/长路径/fail-closed 通过")
+        # Windows 管道无 PYTHONUTF8=1 时奇数汉字紧跟反斜杠防 GBK 吞字回归单测（跨平台验证 UTF-8 二进制读取）
+        no_utf8_env = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+        cjk_path = "D:" + _bs + "AI" + _bs + "\u53cd\u91cd\u529b" + _bs + "2233" + _bs + "README.md"
+        cjk_payload = {"lastUserInput": cjk_path, "toolCall": {"name": "update_focus", "args": {}}}
+        r_u8 = subprocess.run(
+            [sys.executable, "-S", str(SCRIPTS / "command_guard.py")],
+            input=json.dumps(cjk_payload, ensure_ascii=False).encode("utf-8"),
+            capture_output=True, env=no_utf8_env, timeout=10,
+        )
+        assert r_u8.returncode == 0 and json.loads(r_u8.stdout.decode("utf-8"))["decision"] == "allow", r_u8.stdout
+
+        print(f"[PASS] command_guard 三级硬门禁/共享夹具({len(cases)}条)/路径边界/自保/Junction/长路径/UTF8管道/fail-closed 通过")
     else:
         print("[PASS] command_guard 三级硬门禁/反斜杠保留/系统全子树/单文件放行/MCP 载荷拦截 通过")
 
@@ -415,6 +549,7 @@ def main():
     test_audit_refs()
     test_sync_canary_backup_and_foreign()
     test_verify_delta_breaker()
+    test_verify_delta_baseline_and_stubs()
     test_command_guard()
     test_livefacts_placeholders()
     # 立即清理并确认零增量

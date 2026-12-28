@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""跨宿主运行时命令与路径硬门禁守卫（command_guard.py · v2.1.2）。
+"""跨宿主运行时命令与路径硬门禁守卫（command_guard.py · v2.1.3）。
 
 职责：
   1. 同时解析内置 run_command / write_file / edit_file、通用 Bash/Write/Edit 与 MCP 批量工具
@@ -24,8 +24,9 @@ import posixpath
 import re
 import sys
 
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+for _stream in (sys.stdin, sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 SAFE_TEMP_DIRS = {"node_modules", "dist", "build", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache"}
 _UNIX_USERS = "/" + "Users"
@@ -848,7 +849,7 @@ def evaluate_payload(payload: dict, win_shell_rules: bool = True, ask_mode: str 
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.2 命令与路径硬门禁守卫")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.3 命令与路径硬门禁守卫")
     parser.add_argument("--no-win-shell", action="store_true", help="关闭 Windows PowerShell 专有别名/全路径拦截")
     parser.add_argument("--ask-mode", choices=("force_ask", "ask", "deny"), default="force_ask", help="需授权操作返回决策")
     parser.add_argument("--check-cmd", default=None, help="命令行直接单测一条命令字符串")
@@ -874,7 +875,7 @@ def main():
         return 0 if dec == "allow" else (2 if dec == "deny" else 1)
 
     try:
-        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace") if not sys.stdin.isatty() else ""
         if not raw.strip():
             out = {"decision": "deny", "reason": "[command-guard] stdin 为空，按 fail-closed 拦截"}
         else:
