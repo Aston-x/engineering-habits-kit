@@ -1,6 +1,6 @@
-/* engineering-habits-kit v2.2.0 -- Bilingual data manifest (synced with agents-map.json) */
+/* engineering-habits-kit v2.3.0 -- Bilingual data manifest (synced with agents-map.json) */
 window.EHKIT_DATA = {
-  version: "2.2.0",
+  version: "2.3.0",
   repoUrl: "https://github.com/Aston-x/engineering-habits-kit",
   releasesUrl: "https://github.com/Aston-x/engineering-habits-kit/releases",
   issuesUrl: "https://github.com/Aston-x/engineering-habits-kit/issues",
@@ -137,7 +137,7 @@ window.EHKIT_DATA = {
   ],
   i18n: {
     en: {
-      pageTitle: "engineering-habits-kit v2.2.0 — Cross-Agent Rules & Guardrails",
+      pageTitle: "engineering-habits-kit v2.3.0 — Cross-Agent Rules & Guardrails",
       metaDesc: "Cross-agent engineering rules sync, fail-closed command/path guardrails, diff-scoped verification, and multi-terminal installers for AI coding agents.",
       navInstall: "Install Builder",
       navGuard: "Guard Explorer",
@@ -147,18 +147,18 @@ window.EHKIT_DATA = {
       themeToLight: "Light",
       themeToDark: "Dark",
       eyebrow: "CROSS-AGENT ENGINEERING BACKBONE · MIT LICENSE",
-      heroTitle: "Shared engineering rules and fail-closed guardrails for AI coding agents.",
-      heroLead: "Maintain one rule baseline, deploy safely across 13 agent clients with transactional rollback, and verify risky commands, write paths, and code diffs via standalone Python CLI tools.",
+      heroTitle: "Verifiable execution constraints and honest boundaries for AI coding agents.",
+      heroLead: "Prompt rules are advisory. Pair a single structured rule source (core_rules.json) with fail-closed command/path guardrails, diff-scoped anti-stub checks, and 163 independent security regression cases—while stating clearly what cannot be solved at the application layer.",
       ctaInstall: "Build Install Command",
       ctaGuard: "Inspect Guard Rules",
-      ctaReleases: "v2.2.0 Releases",
-      heroNote: "Core reusable backbone only — no host-specific plugins or personal style preferences.",
+      ctaReleases: "v2.3.0 Releases",
+      heroNote: "Pure Python 3 stdlib · Reusable cross-agent backbone only — no host-specific plugins or personal style rules.",
       archTitle: "Single-Source Architecture",
       metrics: [
-        { val: "9 + 4", lbl: "Core & Review Rules" },
+        { val: "9 + 4", lbl: "Core (R01-R09) & Review (REV01-REV04)" },
         { val: "4", lbl: "Core Reusable Skills" },
         { val: "13", lbl: "Agents in agents-map.json" },
-        { val: "58", lbl: "Shared Guard Fixtures" },
+        { val: "58 / 163", lbl: "Shared Fixtures / Security Regression" },
         { val: "Win + Linux", lbl: "Automated CI Matrix" }
       ],
       installTitle: "Interactive Install Command Builder",
@@ -192,7 +192,7 @@ window.EHKIT_DATA = {
       thProbes: "Auto-Detection Probes",
       guardTitle: "command_guard.py Rule Explorer",
       guardDesc: "Inspect how the fail-closed command and path guardrail classifies commands, nested shells, Windows extended prefixes, and NTFS alternate data streams.",
-      guardDisclaimer: "Browser-side rule preview aligned with the 58 shared fixtures. Real enforcement runs locally via Python CLI or a client PreToolUse hook.",
+      guardDisclaimer: "Browser-side rule preview aligned with the 58 shared fixtures (plus 163 independent security regression cases in tests/security_guard/). Real enforcement runs locally via Python CLI or a client PreToolUse hook.",
       modeCmd: "Command (--check-cmd)",
       modePath: "Write Path (--check-path)",
       guardPlaceholderCmd: "Enter a shell command to test, e.g. git push --force origin main",
@@ -201,7 +201,7 @@ window.EHKIT_DATA = {
       guardExitLbl: "CLI Exit Code:",
       guardLocalLbl: "Verify locally:",
       modulesTitle: "Rules, Skills & Release History",
-      modulesDesc: "Everything included in the v2.2.0 reusable backbone—zero external runtime dependencies beyond Python 3 standard library.",
+      modulesDesc: "Everything included in the v2.3.0 reusable backbone—zero external runtime dependencies beyond Python 3 standard library.",
       tabRules: "9 Core + 4 Review Rules",
       tabSkills: "4 Skills & 8 CLI Scripts",
       tabReleases: "Changelog & Releases",
@@ -209,32 +209,34 @@ window.EHKIT_DATA = {
       reviewRulesHeading: "4 Cross-Model Independent Review Rules",
       skillsHeading: "4 Reusable Core Skills",
       scriptsHeading: "8 Standalone Python CLI Tools (skills/cross-agent-rules-sync/scripts/)",
-      boundariesTitle: "Explicit Security Boundaries",
-      boundariesDesc: "Clear statements on what engineering-habits-kit enforces and where host-level or OS-level controls are still required.",
+      boundariesTitle: "Honest Security Boundaries",
+      boundariesDesc: "What application-layer guardrails cannot solve alone—9 documented boundaries in tests/security_guard/KNOWN_BOUNDARIES.md and manual hook wiring in docs/hook-setup.md.",
       footerMaint: "MIT License · Personally maintained; compatibility across all OS, terminal, and agent versions is not guaranteed.",
       footerLinks: {
         readmeEn: "README (EN)",
         readmeZh: "README (简体中文)",
+        boundaries: "Known Boundaries",
+        hookGuide: "Hook Setup",
         releases: "Releases",
         issues: "Issues",
         repo: "GitHub"
       },
       rules: [
-        ["01", "Read before writing", "Inspect current state in read-only mode before editing files, controlling processes, or deleting data; locate line ranges first on large files."],
-        ["02", "Evidence-based closure", "Never claim done or fixed without fresh command output, exit code, and key results; read back after writes and report strictly as Confirmed / Failed / Unverified."],
-        ["03", "Authorize destructive actions first", "Check compound commands segment by segment; obtain authorization before non-temp recursive deletes, Git history rewrites/pushes, or dynamic execution. Before triggering any permission confirmation, explain in 3 plain lines what will run, which paths are affected, and whether it is reversible—never drop a bare confirmation card without context. Hard deny root/home/system/key deletion and default-branch force push."],
-        ["04", "Minimal complete changes", "Prefer existing helpers, standard library, and installed packages; fix bugs at the root cause and check callers; skip unrelated cleanup or unsolicited scaffolding."],
-        ["05", "Never guess the environment", "Verify paths, ports, interpreters, and dependencies against manifests or live checks; cite file_path:line_number; validate negative claims with a known-good control case."],
-        ["06", "Three-strike circuit breaker", "Stop after 3 consecutive failed patches on the same issue, question the underlying design, and report findings instead of stacking a 4th patch."],
-        ["07", "Supply-chain review", "Check provenance, pin versions (commit SHA or exact version; forbid @latest), back up first, and inspect external code/configs statically before running anything."],
-        ["08", "Subagent isolation", "Declare explicit delegation boundaries; subagents must never modify global rule sources or spawn recursively; enforce a single writer per file per batch."],
-        ["09", "Anti-stub & complete delivery", "Forbid empty stub functions (pass / ... / NotImplementedError) and untracked TODO/FIXME placeholders; exempt legitimate typing ... and tracked issue tags (e.g. TODO(#123))."]
+        ["R01", "Read before writing", "Inspect current state in read-only mode before editing files, controlling processes, or deleting data; locate line ranges first on large files."],
+        ["R02", "Evidence-based closure", "Never claim done or fixed without fresh command output, exit code, and key results; read back after writes and report strictly as Confirmed / Failed / Unverified."],
+        ["R03", "Authorize destructive actions first", "Check compound commands segment by segment; obtain authorization before non-temp recursive deletes, Git history rewrites/pushes, or dynamic execution. Before triggering any permission confirmation, explain in 3 plain lines what will run, which paths are affected, and whether it is reversible—never drop a bare confirmation card without context. Hard deny root/home/system/key deletion and default-branch force push."],
+        ["R04", "Minimal complete changes", "Prefer existing helpers, standard library, and installed packages; fix bugs at the root cause and check callers; skip unrelated cleanup or unsolicited scaffolding."],
+        ["R05", "Never guess the environment", "Verify paths, ports, interpreters, and dependencies against manifests or live checks; cite file_path:line_number; validate negative claims with a known-good control case."],
+        ["R06", "Three-strike circuit breaker", "Stop after 3 consecutive failed patches on the same issue, question the underlying design, and report findings instead of stacking a 4th patch."],
+        ["R07", "Supply-chain review", "Check provenance, pin versions (commit SHA or exact version; forbid @latest), back up first, and inspect external code/configs statically before running anything."],
+        ["R08", "Subagent isolation", "Declare explicit delegation boundaries; subagents must never modify global rule sources or spawn recursively; enforce a single writer per file per batch."],
+        ["R09", "Anti-stub & complete delivery", "Forbid empty stub functions (pass / ... / NotImplementedError) and untracked TODO/FIXME placeholders; exempt legitimate typing ... and tracked issue tags (e.g. TODO(#123))."]
       ],
       reviewRules: [
-        ["R1", "Lock scope", "Review only changed files in the current turn, direct callers, and verification reports—never expand scope into unrelated refactoring."],
-        ["R2", "Verify by execution", "Re-run tests or reproduction steps with real commands and verify persisted artifacts instead of signing off by visual inspection."],
-        ["R3", "Severity & exact locations", "Label each finding Blocker / Major / Minor with exact file_path:line_number and reproducible steps; mark unverifiable claims clearly."],
-        ["R4", "No-padding verdict", "Output VERDICT: PASS directly when zero Blocker/Major findings exist; do not manufacture nitpicks."]
+        ["REV01", "Lock scope", "Review only changed files in the current turn, direct callers, and verification reports—never expand scope into unrelated refactoring."],
+        ["REV02", "Verify by execution", "Re-run tests or reproduction steps with real commands and verify persisted artifacts instead of signing off by visual inspection."],
+        ["REV03", "Severity & exact locations", "Label each finding Blocker / Major / Minor with exact file_path:line_number and reproducible steps; mark unverifiable claims clearly."],
+        ["REV04", "No-padding verdict", "Output VERDICT: PASS directly when zero Blocker/Major findings exist; do not manufacture nitpicks."]
       ],
       skills: [
         {
@@ -265,13 +267,21 @@ window.EHKIT_DATA = {
         { name: "selftest.py", desc: "Zero-dependency cross-platform regression suite validating all scripts and 58 guard fixtures." }
       ],
       boundaries: [
-        ["B1", "Runtime auto-interception requires client hook wiring", "install.bat / install.ps1 / install.sh deploy rules and skill scripts only and never modify private client hook configs by default. Wire command_guard.py into your client's PreToolUse hook for background enforcement."],
-        ["B2", "Application-layer guard, not an OS kernel sandbox", "command_guard.py inspects structured tool parameters and command patterns. Without an OS-level terminal sandbox, indirect file writes via inline scripts, shell redirection, or custom binaries remain outside its scope."],
-        ["B3", "Host-side fail-open on external hook timeout", "command_guard.py fails closed (deny) on empty stdin, malformed JSON, or internal errors, but some hosts default to fail-open if an external hook process times out (>5s) or crashes without output."],
-        ["B4", "Installer symlink/reparse rollback scope", "Atomic unlinking and transactional restore_link rollback in install.ps1 and install.sh protect individual target skill subdirectories, not the parent skills container directory."],
-        ["B5", "Automated CI coverage matrix", "GitHub Actions runs full regressions and installer dry-runs on Windows (windows-latest) and Ubuntu (ubuntu-latest). macOS relies on POSIX-compatible shell design and is not yet in the automated CI matrix."]
+        ["B1", "Runtime auto-interception requires manual hook wiring", "install.bat / install.ps1 / install.sh deploy rules and skill scripts only and never modify private client hook configs by default. Wire command_guard.py into your client's PreToolUse hook using docs/hook-setup.md."],
+        ["B2", "Application-layer guard, not an OS kernel sandbox", "Static inspection cannot stop destructive logic inside custom scripts/binaries, runtime string assembly (e.g. $a$b or python -c), dynamic stdin into non-recursive rm -f, TOCTOU races, or unregistered CLIs like docker run -v /:/host. See all 9 boundaries in tests/security_guard/KNOWN_BOUNDARIES.md."],
+        ["B3", "Host-side fail-open on external hook timeout or crash", "command_guard.py fails closed (deny) on empty stdin, malformed JSON, or internal errors, and protects breaker state files against tampering, but cannot override a host that fails open when a hook process times out or crashes."],
+        ["B4", "Tiered Git policy & custom breaker state filenames", "git reset --hard and git clean -fdx default to force_ask (pass --ask-mode deny for unattended hard denial); custom verify_delta.py --state-file names must be registered via --breaker-state-file to receive static state protection."],
+        ["B5", "Installer rollback & cross-platform CI matrix", "Installer symlink/reparse rollback protects individual target skill subdirectories, not the parent skills container directory. GitHub Actions runs full regressions (163 cases on Windows; 162 run / 1 Windows-only Junction skipped on Ubuntu); macOS relies on POSIX design without automated CI."]
       ],
       changelog: [
+        {
+          ver: "v2.3.0",
+          items: [
+            "Hardened command_guard.py & verify_delta.py: closed fail-open breaker paths, added cross-platform CMD/PowerShell/POSIX nested/decode-pipe/redirection/batch-executor blocking, and enforced breaker self-protection against state tampering and in-band --reset-breaker.",
+            "Added independent stdlib security regression suite (tests/security_guard/, 163 cases across 8 categories), documented 9 explicit boundaries in KNOWN_BOUNDARIES.md, and added docs/hook-setup.md.",
+            "Unified EN/ZH core rules into core_rules.json (R01-R09 + REV01-REV04) with deterministic sync.py --render-rules generation and added 6-pillar CI consistency gate scripts/check_consistency.py."
+          ]
+        },
         {
           ver: "v2.2.0",
           items: [
@@ -299,7 +309,7 @@ window.EHKIT_DATA = {
       ]
     },
     zh: {
-      pageTitle: "engineering-habits-kit v2.2.0 — 跨 Agent 规则同步与安全守卫",
+      pageTitle: "engineering-habits-kit v2.3.0 — 跨 Agent 规则同步与安全守卫",
       metaDesc: "面向多种 AI 编程 Agent 的通用规则同步、fail-closed 命令/路径守卫、增量校验与多端安装套件。",
       navInstall: "安装命令生成",
       navGuard: "守卫规则速查",
@@ -309,18 +319,18 @@ window.EHKIT_DATA = {
       themeToLight: "浅色",
       themeToDark: "深色",
       eyebrow: "跨 AGENT 通用工程骨干 · MIT 开源协议",
-      heroTitle: "面向多种 AI 编程 Agent 的单一源规则同步与 fail-closed 安全守卫。",
-      heroLead: "一处维护通用工程底线，通过带事务回滚的多端安装器安全落位至 13 个 Agent 客户端，并以零依赖 Python CLI 独立校验高危命令、写路径边界与代码增量。",
+      heroTitle: "面向 AI 编程智能体的可验证执行约束与诚实安全边界。",
+      heroLead: "提示词规则本质上是软性建议。将单一结构化规则源（core_rules.json）与 fail-closed 命令/路径守卫、差量防空壳校验及 163 条独立安全回归用例结合，并坦诚披露应用层无法根治的边界。",
       ctaInstall: "生成安装命令",
       ctaGuard: "试查守卫规则",
-      ctaReleases: "查看 v2.2.0 发行包",
-      heroNote: "仅保留可跨工具复用的工程骨干，不包含特定宿主插件或个人风格偏好。",
+      ctaReleases: "查看 v2.3.0 发行包",
+      heroNote: "纯 Python 3 标准库零依赖 · 仅保留跨工具通用工程骨干，不包含特定宿主插件或个人风格偏好。",
       archTitle: "单一源架构与验证链路",
       metrics: [
-        { val: "9 + 4", lbl: "通用底线与 Review 规范" },
+        { val: "9 + 4", lbl: "通用底线(R01-R09)与Review(REV01-REV04)" },
         { val: "4", lbl: "跨工具骨干 Skill" },
         { val: "13", lbl: "内置探测 Agent" },
-        { val: "58", lbl: "共享守卫回归夹具" },
+        { val: "58 / 163", lbl: "共享夹具 / 独立安全回归用例" },
         { val: "Win + Linux", lbl: "双平台自动化 CI" }
       ],
       installTitle: "交互式多端安装命令生成器",
@@ -354,7 +364,7 @@ window.EHKIT_DATA = {
       thProbes: "自动探测标志",
       guardTitle: "command_guard.py 守卫规则速查与演示",
       guardDesc: "直观查看 fail-closed 命令与写路径守卫如何判定高危删除、默认分支强推、嵌套 Shell、Windows 长路径前缀与 NTFS 备用数据流。",
-      guardDisclaimer: "此处为对齐 58 条共享夹具的浏览器端规则演示；真实执行拦截请在本地通过 Python CLI 或客户端 PreToolUse Hook 运行。",
+      guardDisclaimer: "此处为对齐 58 条共享夹具的浏览器端规则演示（独立安全回归测试集另含 163 条用例，见 tests/security_guard/）；真实执行拦截请在本地通过 Python CLI 或客户端 PreToolUse Hook 运行。",
       modeCmd: "命令检查（--check-cmd）",
       modePath: "写路径检查（--check-path）",
       guardPlaceholderCmd: "输入要检查的命令，例如 git push --force origin main",
@@ -363,7 +373,7 @@ window.EHKIT_DATA = {
       guardExitLbl: "CLI 退出码：",
       guardLocalLbl: "本地 CLI 复核命令：",
       modulesTitle: "规则、技能与版本演进",
-      modulesDesc: "v2.2.0 公开仓骨干全览——核心脚本仅依赖 Python 3 标准库，零第三方运行依赖。",
+      modulesDesc: "v2.3.0 公开仓骨干全览——核心脚本仅依赖 Python 3 标准库，零第三方运行依赖。",
       tabRules: "9 条底线 + 4 条 Review 规范",
       tabSkills: "4 个 Skill 与 8 个 CLI 脚本",
       tabReleases: "版本变更与发行资产",
@@ -371,32 +381,34 @@ window.EHKIT_DATA = {
       reviewRulesHeading: "4 条跨模型独立 Review 最小规范",
       skillsHeading: "4 个可复用骨干 Skill",
       scriptsHeading: "8 个零依赖 Python CLI 工具（skills/cross-agent-rules-sync/scripts/）",
-      boundariesTitle: "当前安全边界声明",
-      boundariesDesc: "明确界定应用层守卫能保护什么、不能替代什么，不夸大安全承诺。",
+      boundariesTitle: "诚实安全边界（明确做不到什么）",
+      boundariesDesc: "明确界定应用层守卫能验证什么、不能替代什么——完整 9 项已知边界见 tests/security_guard/KNOWN_BOUNDARIES.md，通用 Hook 接入见 docs/hook-setup.md。",
       footerMaint: "MIT 开源协议 · 个人维护，不同系统、终端或 Agent 客户端版本的兼容性无法保证。",
       footerLinks: {
         readmeEn: "README (EN)",
         readmeZh: "README (简体中文)",
+        boundaries: "已知边界文档",
+        hookGuide: "Hook 接入指南",
         releases: "Releases 发行页",
         issues: "提交 Issue",
         repo: "GitHub 仓库"
       },
       rules: [
-        ["01", "先读后写", "改文件、动进程、删数据前先只读确认现状；大文件先定位行号再局部读，禁止凭记忆直写或未读整文件重写。"],
-        ["02", "证据结项", "无本轮新鲜验证输出（命令 + 退出码 + 关键输出）禁止宣称已完成/已修复；写后必回读，按 [已确认] / [已失败] / [无法确认] 三态汇报。"],
-        ["03", "危险操作先授权", "复合命令逐段检查；非临时目录递归强删、Git 历史改写与推送、数据库与容器破坏性操作、动态执行须先说明风险与回退并获授权；触发权限确认前须先用 3 行人话说清「要干什么、影响哪些路径、能不能撤回」，禁止只甩确认卡不作说明。根目录/主目录/系统目录/密钥目录递归删与默认分支强推硬拒。"],
-        ["04", "最小完整改动", "优先复用现有 helper、标准库与已装依赖；在根因处修复并排查调用方；禁止顺手重构、无关清理或擅自新增脚手架。"],
-        ["05", "不猜环境", "路径、端口、解释器与依赖先查 manifest / lockfile 或实际运行检查；引用附 文件路径:行号；否定性结论先跑已知为真的对照组。"],
-        ["06", "三次熔断", "同一问题连续 3 次补丁仍失败，立即停手质疑底层方案，汇报证据与排查方向，禁止打第 4 个补丁。"],
-        ["07", "供应链审查", "安装第三方依赖前查来源、锁版本（commit SHA 或明确版本号，禁 @latest / 裸包名）、先备份；外部代码与指令文件同等静态审查。"],
-        ["08", "子代理隔离", "派发子代理须声明边界；严禁修改全局规则源、严禁递归派生；同批次输出文件唯一写者。"],
-        ["09", "防偷懒与完整交付", "禁止以空壳函数（仅 pass / ... / raise NotImplementedError）或未追踪占位注释冒充已完成；类型注解中的合法 ... 与带单号追踪项（如 TODO(#123)）除外。"]
+        ["R01", "先读后写", "改文件、动进程、删数据前先只读确认现状；大文件先定位行号再局部读，禁止凭记忆直写或未读整文件重写。"],
+        ["R02", "证据结项", "无本轮新鲜验证输出（命令 + 退出码 + 关键输出）禁止宣称已完成/已修复；写后必回读，按 [已确认] / [已失败] / [无法确认] 三态汇报。"],
+        ["R03", "危险操作先授权", "复合命令逐段检查；非临时目录递归强删、Git 历史改写与推送、数据库与容器破坏性操作、动态执行须先说明风险与回退并获授权；触发权限确认前须先用 3 行人话说清「要干什么、影响哪些路径、能不能撤回」，禁止只甩确认卡不作说明。根目录/主目录/系统目录/密钥目录递归删与默认分支强推硬拒。"],
+        ["R04", "最小完整改动", "优先复用现有 helper、标准库与已装依赖；在根因处修复并排查调用方；禁止顺手重构、无关清理或擅自新增脚手架。"],
+        ["R05", "不猜环境", "路径、端口、解释器与依赖先查 manifest / lockfile 或实际运行检查；引用附 文件路径:行号；否定性结论先跑已知为真的对照组。"],
+        ["R06", "三次熔断", "同一问题连续 3 次补丁仍失败，立即停手质疑底层方案，汇报证据与排查方向，禁止打第 4 个补丁。"],
+        ["R07", "供应链审查", "安装第三方依赖前查来源、锁版本（commit SHA 或明确版本号，禁 @latest / 裸包名）、先备份；外部代码与指令文件同等静态审查。"],
+        ["R08", "子代理隔离", "派发子代理须声明边界；严禁修改全局规则源、严禁递归派生；同批次输出文件唯一写者。"],
+        ["R09", "防偷懒与完整交付", "禁止以空壳函数（仅 pass / ... / raise NotImplementedError）或未追踪占位注释冒充已完成；类型注解中的合法 ... 与带单号追踪项（如 TODO(#123)）除外。"]
       ],
       reviewRules: [
-        ["R1", "锁定范围", "仅审查本轮变更文件、关联调用方及验收报告，不扫全库、不借 Review 扩围重构。"],
-        ["R2", "运行取证", "必须使用真实命令复跑测试或复现步骤，核对落盘数据与报告一致性，不得仅凭肉眼估算通过。"],
-        ["R3", "分级与精确落点", "每条问题给出严重等级（Blocker / Major / Minor）、精确 文件路径:行号 及可复现验证方式；无法证实项明确标出。"],
-        ["R4", "反注水裁决", "无 Blocker / Major 阻断项时直接输出 VERDICT: PASS，不为挑刺而制造假阳性。"]
+        ["REV01", "锁定范围", "仅审查本轮变更文件、关联调用方及验收报告，不扫全库、不借 Review 扩围重构。"],
+        ["REV02", "运行取证", "必须使用真实命令复跑测试或复现步骤，核对落盘数据与报告一致性，不得仅凭肉眼估算通过。"],
+        ["REV03", "分级与精确落点", "每条问题给出严重等级（Blocker / Major / Minor）、精确 文件路径:行号 及可复现验证方式；无法证实项明确标出。"],
+        ["REV04", "反注水裁决", "无 Blocker / Major 阻断项时直接输出 VERDICT: PASS，不为挑刺而制造假阳性。"]
       ],
       skills: [
         {
@@ -427,13 +439,21 @@ window.EHKIT_DATA = {
         { name: "selftest.py", desc: "零第三方依赖跨平台回归测试套件，覆盖核心脚本与全部 58 条守卫夹具。" }
       ],
       boundaries: [
-        ["B1", "运行时自动拦截需挂载客户端 Hook", "install.bat / install.ps1 / install.sh 默认仅部署通用规则与技能脚本，不会自动篡改各客户端私有 Hook 配置。需将 command_guard.py 接入客户端 PreToolUse 等 Hook 后才会在后台自动拦截。"],
-        ["B2", "不防未沙箱化终端命令的间接写文件旁路", "command_guard.py 属于应用层结构化参数与命令特征守卫，无法替代操作系统内核级沙箱；宿主未开启终端沙箱时，内联脚本、重定向或自编程序的间接写文件不在其拦截范围内。"],
-        ["B3", "外部 Hook 超时宿主侧默认 fail-open 边界", "command_guard.py 自身对空输入、非法 JSON 与内部异常均 fail-closed 返回 deny，但部分客户端宿主在外部 Hook 超时（>5s）或崩溃无输出时默认按 fail-open 放行。"],
-        ["B4", "安装器重解析点/符号链接回滚作用域", "install.ps1 与 install.sh 的断链防污染与失败 restore_link 事务回滚保护，仅作用于各目标 skill 子目录，而非父级 skills 容器目录。"],
-        ["B5", "跨平台自动化 CI 覆盖范围", "GitHub Actions 已自动覆盖 Windows（windows-latest）与 Ubuntu（ubuntu-latest）双平台回归及安装器预览；macOS 为 POSIX 语法兼容设计，暂未纳入自动 CI 矩阵。"]
+        ["B1", "运行时自动拦截需手动挂载客户端 Hook", "install.bat / install.ps1 / install.sh 默认仅部署通用规则与技能脚本，绝不自动改写各客户端私有 Hook 配置。请参照 docs/hook-setup.md 将 command_guard.py 接入宿主 PreToolUse Hook。"],
+        ["B2", "应用层静态守卫，不替代 OS 级内核沙箱", "无法拦截自定义脚本/二进制内部破坏、Shell/解释器动态拼接求值、上游动态 stdin 喂给非递归 rm -f、文件系统 TOCTOU 竞态或未登记第三方 CLI（如 docker run -v /:/host）。全部 9 项边界见 tests/security_guard/KNOWN_BOUNDARIES.md。"],
+        ["B3", "外部 Hook 超时或崩溃时的宿主 fail-open 边界", "command_guard.py 自身对空输入、非法 JSON 与异常均 fail-closed 返回 deny，并具备熔断器自保，但无法覆盖宿主在外部 Hook 超时或崩溃时默认放行的策略。"],
+        ["B4", "分级 Git 策略与自定义熔断状态文件名", "git reset --hard 与 git clean -fdx 默认返回 force_ask（无人值守强拒请传 --ask-mode deny）；非标准命名的 --state-file 需通过 --breaker-state-file 显式登记保护。"],
+        ["B5", "安装器回滚作用域与双平台 CI 覆盖范围", "安装器符号链接/重解析点回滚仅保护各目标 skill 子目录，不覆盖父级 skills 容器目录。GitHub Actions 覆盖 Windows（163 条全跑）与 Ubuntu（162 条运行、1 条 Windows 专属 Junction 跳过）；macOS 暂未纳入自动 CI 矩阵。"]
       ],
       changelog: [
+        {
+          ver: "v2.3.0",
+          items: [
+            "加固 command_guard.py 与 verify_delta.py：封堵熔断器 fail-open 路径，补全跨平台 CMD/PowerShell/POSIX 嵌套、解码管道、重定向与批量执行器拦截，新增熔断状态文件与 --reset-breaker 自保护。",
+            "新增独立安全回归测试集（tests/security_guard/，8 分类 163 条用例）、9 项诚实边界文档 KNOWN_BOUNDARIES.md 与通用 Hook 接入指南 docs/hook-setup.md。",
+            "建立中英文单一规则源 core_rules.json（R01-R09 + REV01-REV04）与 sync.py --render-rules 确定性渲染，新增 6 项 CI 一致性门禁 scripts/check_consistency.py。"
+          ]
+        },
         {
           ver: "v2.2.0",
           items: [

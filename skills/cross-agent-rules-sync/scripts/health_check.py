@@ -75,7 +75,7 @@ def check_encoding_and_budgets(root: Path, cfg: dict):
 
     targets = sorted((root / "rules").glob("*.md")) if (root / "rules").is_dir() else []
     for name in (
-        "core_rules_snippet.md", "SYMPTOM-INDEX.md", "README.md",
+        "core_rules_snippet.md", "core_rules_snippet.en.md", "SYMPTOM-INDEX.md", "README.md",
         "HANDOFF.template.md",
     ):
         p = root / name
@@ -106,7 +106,7 @@ def check_encoding_and_budgets(root: Path, cfg: dict):
             errors.append(f"[损坏] {rel} 含 U+FFFD")
         line_count = len(txt.splitlines())
 
-        if fp.name == "core_rules_snippet.md" and line_count > snip_max:
+        if fp.name in ("core_rules_snippet.md", "core_rules_snippet.en.md") and line_count > snip_max:
             warnings.append(f"[预算] {rel} 为 {line_count} 行 > {snip_max} 行")
         elif fp.parent.name == "rules" and fp.name == "00-INDEX.md":
             route_rows = [
@@ -248,7 +248,7 @@ def check_dsh_guard(root: Path, cfg: dict):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.2 健康体检器")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.3.0 健康体检器")
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="规则根目录")
     parser.add_argument("--distill", action="store_true", help="同时执行 fail-closed 脱敏门禁（仅扫外发产物目录）")
     parser.add_argument("--distill-target", default="", help="外发脱敏产物目录/压缩包（覆盖 config.json distill_target；留空则查 <root>/distilled）")
@@ -261,6 +261,7 @@ def main():
     cfg = _load_cfg(root)
 
     e_enc, w_bud, enc_cnt = check_encoding_and_budgets(root, cfg)
+    e_bind, _ = sync_mod.verify_core_rule_binding(str(root))
     e_sym, sym_cnt = check_symptom_anchors(root)
     e_ep, snip_sha = check_entrypoints(root, cfg)
     e_host = check_dsh_guard(root, cfg)
@@ -287,7 +288,7 @@ def main():
         else:
             distill_status = "SKIPPED(无外发目录 distilled/)"
 
-    errors = e_enc + e_sym + e_ep + e_host + e_ref + e_distill
+    errors = e_enc + e_bind + e_sym + e_ep + e_host + e_ref + e_distill
     report = {
         "root": str(root),
         "checked_files": enc_cnt,

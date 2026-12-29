@@ -364,7 +364,7 @@ done
 PY_LABEL="${PY_BIN:+$(basename "$PY_BIN")}"
 PY_LABEL="${PY_LABEL:-python3}"
 
-APP_VER="2.2.0"
+APP_VER="2.3.0"
 if [ -f "$VERSION_FILE" ]; then
   APP_VER="$(tr -d '[:space:]' < "$VERSION_FILE")"
 fi

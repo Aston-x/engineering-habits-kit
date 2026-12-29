@@ -81,19 +81,25 @@ def _is_git_repo(repo_root: Path) -> bool:
 
 def _git_head_sha(repo_root: Path) -> str:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    r = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-parse", "--verify", "HEAD"],
-        capture_output=True, text=True, timeout=5, creationflags=flags,
-    )
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--verify", "HEAD"],
+            capture_output=True, text=True, timeout=5, creationflags=flags,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
 def _git_untracked_set(repo_root: Path):
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    r = subprocess.run(
-        ["git", "-C", str(repo_root), "ls-files", "--others", "--exclude-standard"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=flags,
-    )
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-files", "--others", "--exclude-standard"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=flags,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"git ls-files 执行失败: {exc}"
     if r.returncode != 0:
         return None, (r.stderr or r.stdout).strip()
     out = set()
@@ -107,23 +113,32 @@ def _git_untracked_set(repo_root: Path):
 def _git_changed_files(repo_root: Path, staged_only: bool):
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     if staged_only:
-        r = subprocess.run(
-            ["git", "-C", str(repo_root), "diff", "--name-only", "--diff-filter=ACMR", "--cached"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=flags,
-        )
+        try:
+            r = subprocess.run(
+                ["git", "-C", str(repo_root), "diff", "--name-only", "--diff-filter=ACMR", "--cached"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=flags,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return None, f"git diff --cached 执行失败: {exc}"
         if r.returncode != 0:
             return None, (r.stderr or r.stdout).strip()
         return [repo_root / ln.strip() for ln in r.stdout.splitlines() if ln.strip()], None
 
     has_head = bool(_git_head_sha(repo_root))
     diff_cmd = ["git", "-C", str(repo_root), "diff", "--name-only", "--diff-filter=ACMR", "HEAD" if has_head else "--cached"]
-    r1 = subprocess.run(diff_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=flags)
+    try:
+        r1 = subprocess.run(diff_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=flags)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"git diff 执行失败: {exc}"
     if r1.returncode != 0:
         return None, (r1.stderr or r1.stdout).strip()
-    r2 = subprocess.run(
-        ["git", "-C", str(repo_root), "ls-files", "--others", "--exclude-standard"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=flags,
-    )
+    try:
+        r2 = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-files", "--others", "--exclude-standard"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=flags,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"git ls-files 执行失败: {exc}"
     if r2.returncode != 0:
         return None, (r2.stderr or r2.stdout).strip()
     seen, out = set(), []
@@ -135,21 +150,25 @@ def _git_changed_files(repo_root: Path, staged_only: bool):
     return out, None
 
 
+def _all_file_lines(path: Path):
+    try:
+        line_count = len(path.read_text(encoding="utf-8-sig", errors="replace").splitlines())
+        return set(range(1, line_count + 1)), None
+    except OSError as exc:
+        return None, f"读取文件行号失败 ({path}): {exc}"
+
+
 def _git_added_lines(repo_root: Path, path: Path, staged_only: bool, untracked_rel: set):
-    """获取文件在当前 git diff 中的新增行号集合（1-based）；未跟踪新文件视为全部行新增。"""
+    """获取文件在当前 git diff 中的新增行号集合（1-based）；未跟踪/仓外显式文件视为全行新增，异常时 fail-closed 返回错误。"""
     if not path.is_file():
-        return set()
+        return None, f"目标文件不存在或非普通文件: {path}"
     try:
         rel_posix = path.resolve().relative_to(repo_root.resolve()).as_posix()
     except ValueError:
-        return set()
+        return _all_file_lines(path)
 
     if (not staged_only) and (rel_posix in untracked_rel):
-        try:
-            line_count = len(path.read_text(encoding="utf-8-sig", errors="replace").splitlines())
-            return set(range(1, line_count + 1))
-        except OSError:
-            return set()
+        return _all_file_lines(path)
 
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     if staged_only:
@@ -159,9 +178,12 @@ def _git_added_lines(repo_root: Path, path: Path, staged_only: bool, untracked_r
         ref = "HEAD" if has_head else "--cached"
         cmd = ["git", "-C", str(repo_root), "diff", "-U0", "--no-color", ref, "--", rel_posix]
 
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=flags)
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=flags)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"读取 git diff 新增行失败 ({rel_posix}): {exc}"
     if r.returncode != 0:
-        return set()
+        return None, f"git diff 新增行返回非零退出码 ({rel_posix}): {(r.stderr or r.stdout).strip()}"
 
     added = set()
     cur_line = 0
@@ -183,7 +205,7 @@ def _git_added_lines(repo_root: Path, path: Path, staged_only: bool, untracked_r
             cur_line += 1
         elif ln.startswith("\\"):
             continue
-    return added
+    return added, None
 
 
 def _save_baseline(baseline_path: Path, repo_root: Path, staged_only: bool):
@@ -386,8 +408,8 @@ def _check_added_line_placeholders(path: Path, text: str, added_lines: set):
                 body = tok.string.lstrip("#").strip()
                 if _comment_has_untracked_placeholder(body):
                     issues.append(f"{path}:{ln_no}: 新增未追踪占位注释 ({tok.string.strip()[:80]})")
-        except (tokenize.TokenError, IndentationError):
-            pass
+        except (tokenize.TokenError, IndentationError) as exc:
+            issues.append(f"{path}: Python 词法解析失败，无法完成占位注释检查 ({exc})")
         return issues
 
     for ln_no, ln in enumerate(text.splitlines(), 1):
@@ -477,7 +499,8 @@ def _check_file(path: Path, check_stubs: bool = False, added_lines: set = None):
     if check_stubs and added_lines:
         if ext == ".py" and py_syntax_ok:
             issues.extend(_check_python_ast_stubs(path, text, added_lines))
-        issues.extend(_check_added_line_placeholders(path, text, added_lines))
+        if ext != ".py" or py_syntax_ok:
+            issues.extend(_check_added_line_placeholders(path, text, added_lines))
     return issues
 
 
@@ -493,46 +516,83 @@ def _issue_signatures(issues):
     return sorted(sigs)
 
 
+def _corrupt_state(msg: str):
+    return {
+        "consecutive_blocks": 0,
+        "total_blocks": 0,
+        "halted": True,
+        "max_blocks": None,
+        "buckets": {},
+        "last_issues": [msg],
+        "last_sigs": [],
+        "corrupt": True,
+    }
+
+
 def _load_state(state_file: Path):
-    """读取熔断状态文件（fail-closed：文件损坏或结构异常一律视为 halted=True）。"""
+    """读取熔断状态文件（严格 fail-closed：缺失必需字段、字段类型非法或文件损坏一律视为 halted=True）。"""
     if not state_file.exists():
-        return {"consecutive_blocks": 0, "halted": False, "last_issues": [], "last_sigs": [], "corrupt": False}
+        return {
+            "consecutive_blocks": 0,
+            "total_blocks": 0,
+            "halted": False,
+            "max_blocks": None,
+            "buckets": {},
+            "last_issues": [],
+            "last_sigs": [],
+            "corrupt": False,
+        }
+    if not state_file.is_file():
+        return _corrupt_state(f"熔断状态路径非普通文件: {state_file}")
     try:
         data = json.loads(state_file.read_text(encoding="utf-8"))
     except Exception as exc:
-        return {
-            "consecutive_blocks": 0,
-            "halted": True,
-            "last_issues": [f"熔断状态文件不可读或 JSON 损坏 ({state_file}: {exc})"],
-            "last_sigs": [],
-            "corrupt": True,
-        }
+        return _corrupt_state(f"熔断状态文件不可读或 JSON 损坏 ({state_file}: {exc})")
     if not isinstance(data, dict):
-        return {
-            "consecutive_blocks": 0,
-            "halted": True,
-            "last_issues": [f"熔断状态文件顶层非 JSON 对象: {state_file}"],
-            "last_sigs": [],
-            "corrupt": True,
-        }
-    raw_cnt = data.get("consecutive_blocks", 0)
+        return _corrupt_state(f"熔断状态文件顶层非 JSON 对象: {state_file}")
+    if "consecutive_blocks" not in data or "halted" not in data:
+        return _corrupt_state(f"熔断状态文件缺少必需字段 (consecutive_blocks/halted): {state_file}")
+    raw_cnt = data.get("consecutive_blocks")
     if isinstance(raw_cnt, bool) or not isinstance(raw_cnt, int) or raw_cnt < 0:
-        return {
-            "consecutive_blocks": 0,
-            "halted": True,
-            "last_issues": [f"熔断状态文件 consecutive_blocks 非法: {raw_cnt!r}"],
-            "last_sigs": [],
-            "corrupt": True,
-        }
+        return _corrupt_state(f"熔断状态文件 consecutive_blocks 非法: {raw_cnt!r}")
+    raw_halted = data.get("halted")
+    if not isinstance(raw_halted, bool):
+        return _corrupt_state(f"熔断状态文件 halted 字段须为布尔值: {raw_halted!r}")
+    raw_max = data.get("max_blocks")
+    if raw_max is not None:
+        if isinstance(raw_max, bool) or not isinstance(raw_max, int) or raw_max < 1:
+            return _corrupt_state(f"熔断状态文件 max_blocks 非法: {raw_max!r}")
+    raw_total = data.get("total_blocks", raw_cnt)
+    if isinstance(raw_total, bool) or not isinstance(raw_total, int) or raw_total < 0:
+        return _corrupt_state(f"熔断状态文件 total_blocks 非法: {raw_total!r}")
     raw_issues = data.get("last_issues", [])
     if not isinstance(raw_issues, list):
-        raw_issues = [str(raw_issues)]
+        return _corrupt_state(f"熔断状态文件 last_issues 非列表: {state_file}")
     raw_sigs = data.get("last_sigs", [])
-    if not isinstance(raw_sigs, list):
-        raw_sigs = []
+    if not isinstance(raw_sigs, list) or not all(isinstance(x, str) for x in raw_sigs):
+        return _corrupt_state(f"熔断状态文件 last_sigs 非字符串列表: {state_file}")
+    raw_buckets = data.get("buckets")
+    buckets = {}
+    if raw_buckets is not None:
+        if not isinstance(raw_buckets, dict):
+            return _corrupt_state(f"熔断状态文件 buckets 非 JSON 对象: {state_file}")
+        for k, v in raw_buckets.items():
+            if not isinstance(k, str) or not k.strip() or isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                return _corrupt_state(f"熔断状态文件 buckets 条目非法 ({k!r}: {v!r})")
+            buckets[k] = v
+    elif raw_cnt > 0 and raw_sigs:
+        for s in raw_sigs[:20]:
+            buckets[s] = raw_cnt
+
+    effective_halted = raw_halted or (raw_max is not None and raw_cnt >= raw_max)
+    if raw_max is not None and buckets and max(buckets.values()) >= raw_max:
+        effective_halted = True
     return {
         "consecutive_blocks": raw_cnt,
-        "halted": bool(data.get("halted", False)),
+        "total_blocks": raw_total,
+        "halted": effective_halted,
+        "max_blocks": raw_max,
+        "buckets": buckets,
         "last_issues": [str(x) for x in raw_issues[:20]],
         "last_sigs": [str(x) for x in raw_sigs[:20]],
         "corrupt": False,
@@ -548,21 +608,26 @@ def _write_state(state_file: Path, payload: dict):
 
 def _update_breaker(state_file: Path, blocked: bool, max_blocks: int, issues=None):
     st = _load_state(state_file)
-    if st["halted"] or st["corrupt"]:
+    if st["halted"] or st["corrupt"] or st["consecutive_blocks"] >= max_blocks:
         return st["consecutive_blocks"], True, st["last_issues"]
     if blocked:
         cur_sigs = _issue_signatures(issues)
-        prev_sigs = set(st.get("last_sigs", []))
-        if prev_sigs and cur_sigs and prev_sigs.isdisjoint(cur_sigs):
-            count = 1
-        else:
-            count = st["consecutive_blocks"] + 1
-        halted = count >= max_blocks
+        effective_sigs = cur_sigs if cur_sigs else ["__global__"]
+        buckets = dict(st.get("buckets") or {})
+        for s in effective_sigs:
+            buckets[s] = buckets.get(s, 0) + 1
+        count = max(buckets[s] for s in effective_sigs)
+        total_blocks = st.get("total_blocks", st["consecutive_blocks"]) + 1
+        effective_limit = min(max_blocks, st["max_blocks"]) if st.get("max_blocks") else max_blocks
+        # 单签名桶达到 max_blocks，或跨多文件累计连续阻断达 3*max_blocks 均锁存熔断，防止交替报错永久绕过
+        halted = (count >= effective_limit) or (total_blocks >= effective_limit * 3)
         last_issues = list(issues or [])[:20]
         _write_state(state_file, {
             "consecutive_blocks": count,
+            "total_blocks": total_blocks,
             "halted": halted,
-            "max_blocks": max_blocks,
+            "max_blocks": effective_limit,
+            "buckets": dict(list(buckets.items())[:50]),
             "last_sigs": cur_sigs[:20],
             "last_issues": last_issues,
         })
@@ -590,6 +655,10 @@ def main():
         return EXIT_ERROR
 
     root = Path(args.root).resolve()
+    if not root.is_dir():
+        print(f"[INCOMPLETE] 仓库根目录不存在或非目录: {root}")
+        return EXIT_ERROR
+
     if args.save_baseline:
         snap, berr = _save_baseline(Path(args.save_baseline), root, staged_only=args.staged)
         if berr:
@@ -615,8 +684,14 @@ def main():
 
     if state_path and not args.reset_breaker:
         cur_state = _load_state(state_path)
-        if cur_state["halted"] or cur_state["consecutive_blocks"] >= args.max_blocks:
-            print(f"[熔断停止·转人工] 已处于锁定状态（连续失败 {cur_state['consecutive_blocks']}/{args.max_blocks} 次，corrupt={cur_state['corrupt']}），禁止继续自动重试。")
+        bucket_peak = max(cur_state["buckets"].values()) if cur_state.get("buckets") else 0
+        if (
+            cur_state["corrupt"]
+            or cur_state["halted"]
+            or cur_state["consecutive_blocks"] >= args.max_blocks
+            or bucket_peak >= args.max_blocks
+        ):
+            print(f"[熔断停止·转人工] 已处于锁定状态（连续失败 {max(cur_state['consecutive_blocks'], bucket_peak)}/{args.max_blocks} 次，corrupt={cur_state['corrupt']}），禁止继续自动重试。")
             print("请人工排查根因后，显式传入 --reset-breaker 解锁再重新校验。")
             for msg in cur_state["last_issues"][:20]:
                 print("  - " + str(msg))
@@ -630,7 +705,19 @@ def main():
             return EXIT_ERROR
 
     if args.files is not None:
-        files = [Path(f) if os.path.isabs(f) else (root / f) for f in args.files]
+        if len(args.files) == 0:
+            print("[INCOMPLETE] --files 参数不能为空，按 fail-closed 拒绝放行")
+            return EXIT_ERROR
+        files = []
+        for raw_f in args.files:
+            if not isinstance(raw_f, str) or not raw_f.strip():
+                print("[INCOMPLETE] --files 包含空白路径，按 fail-closed 拒绝放行")
+                return EXIT_ERROR
+            fp = Path(raw_f) if os.path.isabs(raw_f) else (root / raw_f)
+            if not fp.is_file():
+                print(f"[INCOMPLETE] 显式指定的校验目标不存在或非普通文件: {fp}，按 fail-closed 拒绝放行")
+                return EXIT_ERROR
+            files.append(fp)
     else:
         files, err = _git_changed_files(root, staged_only=args.staged)
         if err is not None:
@@ -652,15 +739,17 @@ def main():
     all_issues = []
     for fp in files:
         added_lines = None
-        if args.check_stubs and fp.is_file():
+        if args.check_stubs:
+            if not fp.is_file():
+                print(f"[INCOMPLETE] --check-stubs 目标文件不存在或不可访问: {fp}，按 fail-closed 拒绝放行")
+                return EXIT_ERROR
             if in_git:
-                added_lines = _git_added_lines(root, fp, staged_only=args.staged, untracked_rel=untracked_rel)
+                added_lines, aerr = _git_added_lines(root, fp, staged_only=args.staged, untracked_rel=untracked_rel)
             else:
-                try:
-                    n_lines = len(fp.read_text(encoding="utf-8-sig", errors="replace").splitlines())
-                    added_lines = set(range(1, n_lines + 1))
-                except OSError:
-                    added_lines = set()
+                added_lines, aerr = _all_file_lines(fp)
+            if aerr is not None:
+                print(f"[INCOMPLETE] {aerr}，按 fail-closed 拒绝放行")
+                return EXIT_ERROR
         all_issues.extend(_check_file(fp, check_stubs=args.check_stubs, added_lines=added_lines))
 
     if not all_issues:
@@ -699,4 +788,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print(f"[INCOMPLETE] verify_delta 内部异常 ({type(exc).__name__}: {exc})，按 fail-closed 拒绝放行")
+        sys.exit(EXIT_ERROR)

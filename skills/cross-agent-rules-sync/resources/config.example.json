@@ -4,7 +4,6 @@
   "backup_root": "<可选：外部备份目录，留空则使用 rules_root/_backup>",
   "max_backups": 4,
   "canary_target": "<可选：先验证的金丝雀入口路径>",
-  "targets": {},
   "pointer_targets": {
     "<目标入口路径>": "<规则根目录>/rules/00-INDEX.md"
   },

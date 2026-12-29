@@ -790,7 +790,7 @@ try {
     if (-not (Test-Path -LiteralPath $AgentsMapPath)) { throw (Msg "缺少 agents-map.json" "Missing agents-map.json") }
     if (-not (Test-Path -LiteralPath $CoreRulePath)) { throw (Msg ("缺少 " + $CoreRuleRel) ("Missing " + $CoreRuleRel)) }
 
-    $AppVer = if (Test-Path -LiteralPath $VersionPath) { (Read-Utf8Safe -Path $VersionPath).Trim() } else { "2.2.0" }
+    $AppVer = if (Test-Path -LiteralPath $VersionPath) { (Read-Utf8Safe -Path $VersionPath).Trim() } else { "2.3.0" }
     $AgentsMap = Read-Utf8Safe -Path $AgentsMapPath | ConvertFrom-Json
     $CoreRuleText = Read-Utf8Safe -Path $CoreRulePath
 

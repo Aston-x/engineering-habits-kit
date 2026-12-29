@@ -31,6 +31,12 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Run full-repository consistency gate
+        run: python scripts/check_consistency.py
+
+      - name: Run core security guard regression suite
+        run: python tests/security_guard/run_security_regression.py
+
       - name: Run selftest suite
         run: python skills/cross-agent-rules-sync/scripts/selftest.py
 

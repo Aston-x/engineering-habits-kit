@@ -1,5 +1,5 @@
 {
-  "_comment": "engineering-habits-kit v2.1.2 command_guard 共享回归夹具（58 条，纯脱敏路径，覆盖命令/嵌套 -c/MCP/通用工具载荷/路径边界/空路径与畸形载荷 fail-closed/长路径 \\\\?\\/NTFS ::$DATA）",
+  "_comment": "engineering-habits-kit v2.3.0 command_guard 共享回归夹具（58 条，纯脱敏路径，覆盖命令/嵌套 -c/MCP/通用工具载荷/路径边界/空路径与畸形载荷 fail-closed/长路径 \\\\?\\/NTFS ::$DATA）",
   "path_policy": {
     "deny_roots": [],
     "ask_roots": [

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""engineering-habits-kit v2.1.3 全量自动化回归测试（纯 stdlib，临时目录自回收净增量为 0）。"""
+"""engineering-habits-kit v2.3.0 全量自动化回归测试（纯 stdlib，临时目录自回收净增量为 0）。"""
 
 import atexit
 import json

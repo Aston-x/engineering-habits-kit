@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>engineering-habits-kit v2.2.0 — Cross-Agent Rules &amp; Guardrails</title>
+  <title>engineering-habits-kit v2.3.0 — Cross-Agent Rules &amp; Guardrails</title>
   <meta name="description" content="Cross-agent engineering rules sync, fail-closed command/path guardrails, diff-scoped verification, and multi-terminal installers for AI coding agents." />
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <link rel="stylesheet" href="./styles.css" />
@@ -28,7 +28,7 @@
           <path d="M24 27 H40 M24 33 H35 M24 39 H40" stroke="#f4ecdc" stroke-width="2.6" stroke-linecap="round"></path>
         </svg>
         <span>engineering-habits-kit</span>
-        <span class="version-pill" id="versionPill">v2.2.0</span>
+        <span class="version-pill" id="versionPill">v2.3.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary">
@@ -55,14 +55,14 @@
               <span class="eyebrow-dot" aria-hidden="true"></span>
               <span data-i18n="eyebrow">CROSS-AGENT ENGINEERING BACKBONE · MIT LICENSE</span>
             </div>
-            <h1 data-i18n="heroTitle">Shared engineering rules and fail-closed guardrails for AI coding agents.</h1>
+            <h1 data-i18n="heroTitle">Verifiable execution constraints and honest boundaries for AI coding agents.</h1>
             <p class="hero-lead" data-i18n="heroLead">
-              Maintain one rule baseline, deploy safely across 13 agent clients with transactional rollback, and verify risky commands, write paths, and code diffs via standalone Python CLI tools.
+              Prompt rules are advisory. Pair a single structured rule source (core_rules.json) with fail-closed command/path guardrails, diff-scoped anti-stub checks, and 163 independent security regression cases—while stating clearly what cannot be solved at the application layer.
             </p>
             <div class="hero-cta">
               <a class="btn btn-primary" href="#install" data-i18n="ctaInstall">Build Install Command</a>
               <a class="btn" href="#guard" data-i18n="ctaGuard">Inspect Guard Rules</a>
-              <a class="btn" href="https://github.com/Aston-x/engineering-habits-kit/releases" target="_blank" rel="noopener noreferrer" data-i18n="ctaReleases">v2.2.0 Releases</a>
+              <a class="btn" href="https://github.com/Aston-x/engineering-habits-kit/releases" target="_blank" rel="noopener noreferrer" data-i18n="ctaReleases">v2.3.0 Releases</a>
             </div>
             <p class="hero-note" data-i18n="heroNote">
               Core reusable backbone only — no host-specific plugins or personal style preferences.
@@ -79,8 +79,8 @@
               </defs>
 
               <rect x="14" y="14" width="432" height="62" rx="10" fill="var(--bg-muted)" stroke="var(--border-strong)" stroke-width="1.2"></rect>
-              <text x="28" y="37" fill="var(--accent)" font-size="11" font-weight="700" font-family="ui-monospace, monospace">SINGLE SOURCE OF TRUTH (v2.2.0)</text>
-              <text x="28" y="59" fill="var(--fg)" font-size="12" font-family="ui-monospace, monospace">AGENTS.core.{en,zh}.md · 4 Skills · agents-map.json · VERSION</text>
+              <text x="28" y="37" fill="var(--accent)" font-size="11" font-weight="700" font-family="ui-monospace, monospace">SINGLE SOURCE OF TRUTH (v2.3.0)</text>
+              <text x="28" y="59" fill="var(--fg)" font-size="12" font-family="ui-monospace, monospace">core_rules.json · AGENTS.core(.en).md · 4 Skills · agents-map.json</text>
 
               <line x1="125" y1="76" x2="125" y2="108" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arrow)"></line>
               <line x1="335" y1="76" x2="335" y2="108" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arrow)"></line>
@@ -222,7 +222,7 @@
 
         <div class="panel">
           <div class="guard-banner" data-i18n="guardDisclaimer">
-            Browser-side rule preview aligned with the 58 shared fixtures. Real enforcement runs locally via Python CLI or a client PreToolUse hook.
+            Browser-side rule preview aligned with the 58 shared fixtures (plus 163 independent security regression cases in tests/security_guard/). Real enforcement runs locally via Python CLI or a client PreToolUse hook.
           </div>
 
           <div class="control-group">
@@ -260,7 +260,7 @@
           <div>
             <h2 data-i18n="modulesTitle">Rules, Skills &amp; Release History</h2>
             <p class="section-desc" data-i18n="modulesDesc">
-              Everything included in the v2.2.0 reusable backbone—zero external runtime dependencies beyond Python 3 standard library.
+              Everything included in the v2.3.0 reusable backbone—zero external runtime dependencies beyond Python 3 standard library.
             </p>
           </div>
         </div>
@@ -281,7 +281,7 @@
           <div>
             <h2 data-i18n="boundariesTitle">Explicit Security Boundaries</h2>
             <p class="section-desc" data-i18n="boundariesDesc">
-              Clear statements on what engineering-habits-kit enforces and where host-level or OS-level controls are still required.
+              What application-layer guardrails cannot solve alone—9 documented boundaries in tests/security_guard/KNOWN_BOUNDARIES.md and manual hook wiring in docs/hook-setup.md.
             </p>
           </div>
         </div>
@@ -294,7 +294,7 @@
   <footer class="site-footer">
     <div class="container footer-inner">
       <div>
-        <strong class="mono">engineering-habits-kit v2.2.0</strong>
+        <strong class="mono">engineering-habits-kit v2.3.0</strong>
         <div data-i18n="footerMaint">MIT License · Personally maintained; compatibility across all OS, terminal, and agent versions is not guaranteed.</div>
       </div>
       <div class="footer-links" id="footerLinks"></div>

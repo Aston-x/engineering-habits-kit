@@ -1,4 +1,4 @@
-/* engineering-habits-kit v2.2.0 -- Zero-build static portal controller */
+/* engineering-habits-kit v2.3.0 -- Zero-build static portal controller */
 (function () {
   "use strict";
 
@@ -116,15 +116,15 @@
       if (state.shell === "bash") {
         return [
           "python3 -V >/dev/null 2>&1 && PY=python3 || PY=python",
-          "\"$PY\" skills/cross-agent-rules-sync/scripts/sync.py --check",
-          "\"$PY\" skills/cross-agent-rules-sync/scripts/health_check.py --strict",
+          "\"$PY\" tests/security_guard/run_security_regression.py",
+          "\"$PY\" scripts/check_consistency.py",
           "\"$PY\" skills/cross-agent-rules-sync/scripts/command_guard.py --check-cmd \"git push --force origin main\"",
           "\"$PY\" skills/cross-agent-rules-sync/scripts/command_guard.py --check-path \"~/.ssh/id_rsa\""
         ].join("\n");
       }
       return [
-        "python skills/cross-agent-rules-sync/scripts/sync.py --check",
-        "python skills/cross-agent-rules-sync/scripts/health_check.py --strict",
+        "python tests/security_guard/run_security_regression.py",
+        "python scripts/check_consistency.py",
         "python skills/cross-agent-rules-sync/scripts/command_guard.py --check-cmd \"git push --force origin main\"",
         "python skills/cross-agent-rules-sync/scripts/command_guard.py --check-path \"~/.ssh/id_rsa\""
       ].join("\n");
@@ -291,7 +291,7 @@
         /\|\s*(?:ba)?sh\b/i.test(val)) {
       return {
         decision: "force_ask",
-        code: 3,
+        code: 1,
         reason: zh
           ? "命中高影响 Git 写操作或动态管道执行，需先向用户说明风险并显式授权（force_ask）。"
           : "Matches high-impact Git write/history action or piped dynamic execution; requires explicit authorization (force_ask)."
@@ -309,7 +309,7 @@
       }
       return {
         decision: "force_ask",
-        code: 3,
+        code: 1,
         reason: zh
           ? "命中非临时目录递归强删，需先说明影响范围并获用户授权（force_ask）。"
           : "Matches recursive deletion of a non-temp directory; requires explicit user authorization (force_ask)."
@@ -548,6 +548,8 @@
     var links = [
       [fl.readmeEn, DATA.repoUrl + "/blob/main/README.md"],
       [fl.readmeZh, DATA.repoUrl + "/blob/main/README.zh-CN.md"],
+      [fl.boundaries, DATA.repoUrl + "/blob/main/tests/security_guard/KNOWN_BOUNDARIES.md"],
+      [fl.hookGuide, DATA.repoUrl + "/blob/main/docs/hook-setup.md"],
       [fl.releases, DATA.releasesUrl],
       [fl.issues, DATA.issuesUrl],
       [fl.repo, DATA.repoUrl]

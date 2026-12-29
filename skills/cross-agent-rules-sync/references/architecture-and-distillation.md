@@ -1,16 +1,17 @@
-# 规则治理与脱敏架构手册（v2.1.2）
+# 规则治理与脱敏架构手册（v2.3.0）
 
 ## 1. 单一权威源与精简预算架构
 
-为避免长规则文件挤占上下文、触发截断或出现条号撞车，v2.1.2 采用严格分层与行预算：
+为避免长规则文件挤占上下文、触发截断或出现条号撞车，v2.3.0 采用严格分层、单一结构化底线源与行预算：
 
 | 层级 | 文件 / 目录 | 默认预算 / 约束 | 维护方式 |
 | :--- | :--- | :--- | :--- |
-| **常驻底线** | `core_rules_snippet.md` | ≤ 35 行，纯通用工程底线 | 手工维护（唯一底线源） |
+| **结构化底线源** | `core_rules.json` | 9 条核心底线（`R01`–`R09`）+ 4 条 Review（`REV01`–`REV04`） | 手工维护（中英文唯一事实源） |
+| **常驻底线片段** | `core_rules_snippet.md` / `core_rules_snippet.en.md` | ≤ 35 行，与 `standalone-rules/AGENTS.core(.en).md` 强绑定 | 由 `scripts/sync.py --render-rules` 生成 |
 | **主动路由** | `rules/00-INDEX.md` | ≤ 10 行数据行 | 手工维护 |
 | **通用模块** | `rules/{A,B,C,D}-*.md` | 单模块 ≤ 80 行 | 手工维护（事故外移归档） |
 | **被动索引** | `SYMPTOM-INDEX.md` | 按报错原文反查真标题锚点 | 手工维护 |
-| **交接与回归** | `HANDOFF.template.md` / `evals/E1-E5-rubric.md` | 客观盘面 + 固定 5 题对照 | 按需复用 |
+| **交接与回归** | `HANDOFF.template.md` / `evals/E1-E5-rubric.md` / `evals/guard_fixtures.json` | 客观盘面 + 固定 5 题对照 + 58 条共享守卫夹具 | 按需复用 |
 | **自动生成物** | `INDEX-DIGEST.md` / `ENV-TOOLS.txt` / 宿主入口 | 禁止手改 | 由 `scripts/sync.py` 原子生成 |
 
 ## 2. 受控标记、互斥与安全同步
@@ -29,5 +30,5 @@
 ## 4. 维护与回归约定
 
 - 文档统一 `UTF-8 无 BOM + 纯 LF`；`.bat`/`.cmd` 纯 CRLF；含非 ASCII 的 `.ps1` 须 UTF-8 带 BOM + CRLF；`.sh` 纯 LF 且 Git 索引保持 `100755`。
-- 变更规则正文或核心脚本后，依次跑 `scripts/selftest.py`、`scripts/health_check.py --strict`、`scripts/distill_check.py <目标> --words <敏感词表>`，再按 `evals/E1-E5-rubric.md` 复核关键行为。
+- 变更规则正文或核心脚本后，依次跑 `scripts/check_consistency.py`（公开仓全仓一致性门禁）、`tests/security_guard/run_security_regression.py`（独立核心安全回归测试集）、`skills/cross-agent-rules-sync/scripts/selftest.py`（含 58 条共享夹具）、`skills/cross-agent-rules-sync/scripts/health_check.py --strict`、`skills/cross-agent-rules-sync/scripts/distill_check.py <目标> --words <敏感词表>`，再按 `evals/E1-E5-rubric.md` 复核关键行为。
 - 事故长篇复盘外移至 `archive/incidents/`，正文只留 ≤ 3 行可操作判据。

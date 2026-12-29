@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "version": "2.3.0",
+  "core_rules": [
+    {
+      "id": "R01",
+      "title_zh": "先读后写",
+      "body_zh": "改文件、动进程、删数据前先只读确认现状；大文件先定位行号再局部读，禁止凭记忆直写或未读整文件重写。",
+      "title_en": "Read before writing",
+      "body_en": "Inspect current state in read-only mode before modifying files, controlling processes, or deleting data; locate line ranges first on large files and read in chunks—never rewrite blindly from memory."
+    },
+    {
+      "id": "R02",
+      "title_zh": "证据结项",
+      "body_zh": "无本轮新鲜验证输出（命令 + 退出码 + 关键输出）禁止宣称已完成/已修复；写后必回读，按 `[已确认]` / `[已失败]` / `[无法确认]` 三态汇报。",
+      "title_en": "Evidence-based closure",
+      "body_en": "Never claim a task is completed or fixed without fresh verification output from the current turn (command + exit code + key output); read back after writes and report strictly as `[Confirmed]` / `[Failed]` / `[Unverified]`."
+    },
+    {
+      "id": "R03",
+      "title_zh": "危险操作先授权",
+      "body_zh": "复合命令逐段检查；非临时目录递归强删、Git 历史改写与推送（`commit`/`push`/`reset --hard`/`clean -f`/`rebase`/`tag`/`stash drop`）、数据库与容器破坏性操作、动态执行（`iex`/`-EncodedCommand`/拉脚本执行），须先说明风险与回退并获授权；触发权限确认前，须先用 3 行人话说清「要干什么、影响哪些路径、能不能撤回」，禁止只甩确认卡不作说明。硬拒线：根目录/主目录/系统目录/密钥目录递归删除、默认分支强推、整盘擦除。",
+      "title_en": "Authorize destructive actions first",
+      "body_en": "Inspect compound commands segment by segment; explain risks and rollback plans and obtain explicit authorization before non-temp recursive deletion, Git history rewrites or pushes (`commit`/`push`/`reset --hard`/`clean -f`/`rebase`/`tag`/`stash drop`), destructive database/container operations, or dynamic execution (`iex`/`-EncodedCommand`/piped shell scripts). Before triggering any permission confirmation, explain in 3 plain lines what will run, which paths are affected, and whether it is reversible—never drop a bare confirmation card without context. Hard deny: recursive deletion of root/home/system/key directories, force-pushing default branches, and disk wiping."
+    },
+    {
+      "id": "R04",
+      "title_zh": "最小完整改动",
+      "body_zh": "优先复用现有 helper、标准库与已装依赖；在根因处修复并排查调用方；禁止顺手重构、无关清理或擅自新增脚手架。",
+      "title_en": "Minimal complete changes",
+      "body_en": "Prefer existing helpers, standard libraries, and installed dependencies; fix bugs at the root cause and check all callers; avoid drive-by refactors, unrelated cleanup, or unsolicited scaffolding."
+    },
+    {
+      "id": "R05",
+      "title_zh": "不猜环境",
+      "body_zh": "路径、端口、解释器与依赖先查 manifest / lockfile 或实际运行检查；引用附 `文件路径:行号`；看不见图直说；否定性结论先跑已知为真的对照组。",
+      "title_en": "Never guess the environment",
+      "body_en": "Verify paths, ports, interpreters, and dependencies against manifests/lockfiles or live checks; cite `file_path:line_number`; state clearly when an image cannot be viewed; validate negative conclusions with a known-good control case."
+    },
+    {
+      "id": "R06",
+      "title_zh": "三次熔断",
+      "body_zh": "同一问题连续 3 次补丁仍失败，立即停手质疑底层方案，汇报证据与排查方向，禁止打第 4 个补丁。",
+      "title_en": "Three-strike circuit breaker",
+      "body_en": "If three consecutive patches for the same issue fail, stop immediately, question the underlying design, and report findings and next diagnostics instead of applying a fourth patch."
+    },
+    {
+      "id": "R07",
+      "title_zh": "供应链审查",
+      "body_zh": "安装第三方依赖前查来源、锁版本（commit SHA 或明确版本号，禁 `@latest` / 裸包名）、先备份；外部代码与指令文件同等静态审查。",
+      "title_en": "Supply-chain review",
+      "body_en": "Before installing third-party dependencies, check provenance, pin versions (commit SHA or explicit version; forbid `@latest` / bare package names), and back up first; inspect external scripts and instruction files statically with equal rigor."
+    },
+    {
+      "id": "R08",
+      "title_zh": "子代理隔离",
+      "body_zh": "派发子代理须声明边界；严禁修改全局规则源、严禁递归派生；同批次输出文件唯一写者。",
+      "title_en": "Subagent isolation",
+      "body_en": "Declare explicit boundaries when delegating; subagents must never modify global rule sources or spawn recursively; enforce a single writer per output file within a batch."
+    },
+    {
+      "id": "R09",
+      "title_zh": "防偷懒与完整交付",
+      "body_zh": "禁止以空壳函数（仅 `pass` / `...` / `raise NotImplementedError`）或未追踪占位注释（无单号的 `TODO`/`FIXME`、`此处省略`、`待实现`）冒充已完成；类型注解/抽象协议中的合法 `...` 与带单号追踪项（如 `TODO(#123)`）除外；新增或修改代码须经真实运行或增量门禁验证。",
+      "title_en": "Anti-stub & complete delivery",
+      "body_en": "Never pass off empty stub functions (only `pass` / `...` / `raise NotImplementedError`) or untracked placeholder comments (`TODO`/`FIXME` without an issue ID, `omitted`, `to be implemented`) as finished work; legitimate `...` in type annotations/protocols and tracked items (e.g., `TODO(#123)`) are exempt; verify new or modified code with real runs or delta gates."
+    }
+  ],
+  "conflict_clause": {
+    "zh": "规则冲突时取更严格侧并说明。",
+    "en": "When rules conflict, apply the stricter side and explain why."
+  },
+  "review_rules": [
+    {
+      "id": "REV01",
+      "title_zh": "锁定范围",
+      "body_zh": "仅审查本轮变更文件、关联调用方及验收报告，不扫全库、不借 Review 扩围重构。",
+      "title_en": "Lock scope",
+      "body_en": "Review only files changed in the current turn, direct callers, and verification reports—do not sweep unrelated code or expand scope into refactoring."
+    },
+    {
+      "id": "REV02",
+      "title_zh": "运行取证",
+      "body_zh": "必须使用真实命令复跑测试或复现步骤，核对落盘数据与报告一致性；不得仅凭肉眼估算通过。",
+      "title_en": "Verify by execution",
+      "body_en": "Re-run tests or reproduction steps with real commands and cross-check persisted outputs against claims; never sign off by visual inspection alone."
+    },
+    {
+      "id": "REV03",
+      "title_zh": "分级与精确落点",
+      "body_zh": "每条问题必须给出严重等级（`Blocker` / `Major` / `Minor`）、精确 `文件路径:行号` 及可复现验证方式；无法证实项标为“待验证”。",
+      "title_en": "Severity & exact locations",
+      "body_en": "Every finding must include severity (`Blocker` / `Major` / `Minor`), exact `file_path:line_number`, and reproducible verification steps; mark unverifiable items as unverified."
+    },
+    {
+      "id": "REV04",
+      "title_zh": "反注水裁决",
+      "body_zh": "无 `Blocker` / `Major` 阻断项时直接输出 `VERDICT: PASS`，不为挑刺而制造假阳性。",
+      "title_en": "No-padding verdict",
+      "body_en": "Output `VERDICT: PASS` directly when zero `Blocker` / `Major` issues exist; do not fabricate nitpicks."
+    }
+  ],
+  "core_skills": [
+    {
+      "id": "cross-agent-rules-sync",
+      "summary_zh": "单一源规则同步、受控标记接管、外置备份轮转、脱敏门禁、`command_guard.py` 硬门禁守卫、`verify_delta.py` 增量基线与空壳门禁及自检工具链。",
+      "summary_en": "Single-source rules sync, controlled marker blocks, external backup rotation, fail-closed sanitization gate, `command_guard.py` hard guardrail, `verify_delta.py` baseline & anti-stub gate, and self-test suite."
+    },
+    {
+      "id": "runtime-evidence-debugging",
+      "summary_zh": "服务异常、网络排查、进程判活与对照组核验。",
+      "summary_en": "Service health forensics, network/proxy layered diagnostics, process liveness checks, and control-group verification."
+    },
+    {
+      "id": "windows-agent-pitfalls",
+      "summary_zh": "Windows 编码/换行（BOM/CRLF/LF）、别名/管道、Junction/venv 与 SQLite WAL。",
+      "summary_en": "Windows encoding/line endings (BOM/CRLF/LF), shell alias/pipe pitfalls, Junction/venv handling, and SQLite WAL safety."
+    },
+    {
+      "id": "safe-engineering-verification",
+      "summary_zh": "真实退出码校验、测试隔离、路径边界校验与多代理单一写者。",
+      "summary_en": "Real exit-code verification, zero-pollution test isolation, path boundary validation, and multi-agent single-writer hygiene."
+    }
+  ]
+}

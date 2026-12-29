@@ -57,5 +57,5 @@ Windows 下自动化代理最常发生「静默失败却返回退出码 0」或�
 - 提权、ACL、常驻进程、Junction/venv 与 SQLite 细节详见：[进程、文件系统与 SQLite 规范](./references/process-fs-sqlite-rules.md)
 - 一键跑批与文档完整性检查脚本：[check_text_integrity.py](./scripts/check_text_integrity.py)
   ```bash
-  python ./scripts/check_text_integrity.py <目标目录>
+  python skills/windows-agent-pitfalls/scripts/check_text_integrity.py <目标目录>
   ```

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""package_release.py —— 单一源校验、全仓版本一致性检查、脱敏门禁与可复现打包（v2.1.2）。
+"""package_release.py —— 单一源校验、全仓版本一致性检查、脱敏门禁与可复现打包（v2.3.0）。
 
 用法：
   python scripts/package_release.py
@@ -144,6 +144,9 @@ def validate_repo_structure():
         os.path.join(ROOT, ".gitattributes"),
         os.path.join(STANDALONE_DIR, "AGENTS.core.md"),
         os.path.join(STANDALONE_DIR, "AGENTS.core.en.md"),
+        os.path.join(SKILLS_DIR, "cross-agent-rules-sync", "resources", "core_rules.json"),
+        os.path.join(SKILLS_DIR, "cross-agent-rules-sync", "resources", "core_rules_snippet.md"),
+        os.path.join(SKILLS_DIR, "cross-agent-rules-sync", "resources", "core_rules_snippet.en.md"),
         os.path.join(ROOT, "docs", "agents-commands.md"),
         os.path.join(ROOT, "docs", "china-agents-commands.md"),
         os.path.join(ROOT, "site", "index.html"),

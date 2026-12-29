@@ -93,6 +93,178 @@ def strip_volatile(text):
     return "\n".join(out)
 
 
+def _find_repo_root_from_rules(root):
+    """若处于公开仓 skills/cross-agent-rules-sync/resources 内，返回仓库根目录，否则返回空串。"""
+    p = os.path.abspath(root)
+    if os.path.basename(p) == "resources":
+        cand = os.path.dirname(os.path.dirname(os.path.dirname(p)))
+        if os.path.isdir(os.path.join(cand, "standalone-rules")) and os.path.isfile(os.path.join(cand, "VERSION")):
+            return cand
+    return ""
+
+
+def load_core_rules_manifest(root):
+    """加载单一结构化规则源 core_rules.json；不存在返回 (None, None)，非法返回 (None, err)。"""
+    mp = os.path.join(root, "core_rules.json")
+    if not os.path.isfile(mp):
+        return None, None
+    try:
+        data = json.loads(_read_utf8(mp))
+    except Exception as exc:
+        return None, f"core_rules.json JSON 解析失败: {exc}"
+    if not isinstance(data, dict):
+        return None, "core_rules.json 顶层必须为 JSON 对象"
+    core_rules = data.get("core_rules")
+    review_rules = data.get("review_rules")
+    core_skills = data.get("core_skills")
+    conflict = data.get("conflict_clause")
+    if not isinstance(core_rules, list) or not core_rules:
+        return None, "core_rules.json 缺少非空 core_rules 列表"
+    if not isinstance(review_rules, list) or not review_rules:
+        return None, "core_rules.json 缺少非空 review_rules 列表"
+    if not isinstance(core_skills, list) or not core_skills:
+        return None, "core_rules.json 缺少非空 core_skills 列表"
+    if not isinstance(conflict, dict) or not str(conflict.get("zh", "")).strip() or not str(conflict.get("en", "")).strip():
+        return None, "core_rules.json 缺少中英文 conflict_clause"
+    seen_ids = set()
+    for grp_name, grp in (("core_rules", core_rules), ("review_rules", review_rules)):
+        for idx, item in enumerate(grp, 1):
+            if not isinstance(item, dict):
+                return None, f"core_rules.json {grp_name}[{idx}] 非对象"
+            rid = str(item.get("id", "")).strip()
+            if not rid or rid in seen_ids:
+                return None, f"core_rules.json {grp_name}[{idx}] 规则 ID 缺失或重复: {rid!r}"
+            seen_ids.add(rid)
+            for k in ("title_zh", "body_zh", "title_en", "body_en"):
+                if not str(item.get(k, "")).strip():
+                    return None, f"core_rules.json {rid} 缺少字段 {k}"
+    for idx, sk in enumerate(core_skills, 1):
+        if not isinstance(sk, dict) or not str(sk.get("id", "")).strip():
+            return None, f"core_rules.json core_skills[{idx}] 缺少 id"
+        for k in ("summary_zh", "summary_en"):
+            if not str(sk.get(k, "")).strip():
+                return None, f"core_rules.json core_skills[{sk.get('id')}] 缺少字段 {k}"
+    return data, None
+
+
+def render_core_snippet(manifest, lang="zh"):
+    """从 core_rules.json 渲染中文或英文受控核心底线片段。"""
+    is_en = (lang == "en")
+    title = "# Core Engineering Baseline" if is_en else "# 工程底线（常驻）"
+    lines = [MARKER_HEAD, title, ""]
+    for i, item in enumerate(manifest["core_rules"], 1):
+        rid = item["id"]
+        if is_en:
+            lines.append(f"{i}. `[{rid}]` **{item['title_en']}**: {item['body_en']}")
+        else:
+            lines.append(f"{i}. `[{rid}]` **{item['title_zh']}**：{item['body_zh']}")
+    lines.append(manifest["conflict_clause"]["en" if is_en else "zh"])
+    lines.append(MARKER_TAIL)
+    return "\n".join(lines) + "\n"
+
+
+def render_standalone_core(manifest, lang="zh", version=None):
+    """从 core_rules.json 渲染 standalone-rules/AGENTS.core(.en).md。"""
+    is_en = (lang == "en")
+    ver = str(version or manifest.get("version") or "").strip()
+    vtag = f"v{ver}" if ver and not ver.startswith("v") else ver
+    if is_en:
+        lines = [
+            f"# Core Engineering Discipline ({vtag} Baseline Rules)",
+            "",
+            "Global baseline rules for AI coding agents (e.g., `AGENTS.md` / `GEMINI.md`). Retains only reusable engineering baselines without personal preferences, host-specific plugin coupling, or machine-local constraints.",
+            "",
+        ]
+        for i, item in enumerate(manifest["core_rules"], 1):
+            lines.append(f"{i}. `[{item['id']}]` **{item['title_en']}**: {item['body_en']}")
+        lines.append(f"- {manifest['conflict_clause']['en']}")
+        lines.extend(["", "## Minimal Cross-Model Independent Review Rules", ""])
+        for i, item in enumerate(manifest["review_rules"], 1):
+            lines.append(f"{i}. `[{item['id']}]` **{item['title_en']}**: {item['body_en']}")
+        lines.extend(["", f"## Built-in {len(manifest['core_skills'])} Core Skills", ""])
+        for sk in manifest["core_skills"]:
+            lines.append(f"- `{sk['id']}`: {sk['summary_en']}")
+    else:
+        lines = [
+            f"# 核心工程工作纪律（{vtag} 常驻底线）",
+            "",
+            "适用于常见 AI 编程 Agent 的全局规则入口（如 `AGENTS.md` / `GEMINI.md`）。仅保留通用工程底线，不包含个人偏好、特定宿主插件绑定或本机私有约束。",
+            "",
+        ]
+        for i, item in enumerate(manifest["core_rules"], 1):
+            lines.append(f"{i}. `[{item['id']}]` **{item['title_zh']}**：{item['body_zh']}")
+        lines.append(f"- {manifest['conflict_clause']['zh']}")
+        lines.extend(["", "## 跨模型独立 Review 最小规范", ""])
+        for i, item in enumerate(manifest["review_rules"], 1):
+            lines.append(f"{i}. `[{item['id']}]` **{item['title_zh']}**：{item['body_zh']}")
+        lines.extend(["", f"## 内置 {len(manifest['core_skills'])} 个骨干 Skill", ""])
+        for sk in manifest["core_skills"]:
+            lines.append(f"- `{sk['id']}`：{sk['summary_zh']}")
+    return "\n".join(lines) + "\n"
+
+
+def render_core_outputs(root, repo_root=None):
+    """由单一源 core_rules.json 生成全部中英文受控片段与独立规则文件。"""
+    manifest, err = load_core_rules_manifest(root)
+    if err:
+        return [], [err]
+    if manifest is None:
+        return [], [f"缺少单一规则源: {os.path.join(root, 'core_rules.json')}"]
+    rr = repo_root or _find_repo_root_from_rules(root)
+    ver = manifest.get("version")
+    if rr and os.path.isfile(os.path.join(rr, "VERSION")):
+        ver = _read_utf8(os.path.join(rr, "VERSION")).strip()
+    targets = [
+        (os.path.join(root, "core_rules_snippet.md"), render_core_snippet(manifest, "zh")),
+        (os.path.join(root, "core_rules_snippet.en.md"), render_core_snippet(manifest, "en")),
+    ]
+    if rr:
+        targets.extend([
+            (os.path.join(rr, "standalone-rules", "AGENTS.core.md"), render_standalone_core(manifest, "zh", version=ver)),
+            (os.path.join(rr, "standalone-rules", "AGENTS.core.en.md"), render_standalone_core(manifest, "en", version=ver)),
+        ])
+    written = []
+    for path, content in targets:
+        _write_atomic(path, content)
+        written.append(path)
+    return written, []
+
+
+def verify_core_rule_binding(root, repo_root=None):
+    """校验 core_rules.json 与中英文受控片段、standalone-rules 逐字节与 ID 完全一致。"""
+    manifest, err = load_core_rules_manifest(root)
+    if err:
+        return [f"[规则源异常] {err}"], None
+    if manifest is None:
+        return [], None
+    errors = []
+    rr = repo_root or _find_repo_root_from_rules(root)
+    ver = str(manifest.get("version") or "").strip()
+    if rr and os.path.isfile(os.path.join(rr, "VERSION")):
+        repo_ver = _read_utf8(os.path.join(rr, "VERSION")).strip()
+        if ver != repo_ver:
+            errors.append(f"[规则源版本漂移] core_rules.json ({ver}) != VERSION ({repo_ver})")
+        ver = repo_ver
+
+    checks = [
+        ("core_rules_snippet.md", os.path.join(root, "core_rules_snippet.md"), render_core_snippet(manifest, "zh")),
+        ("core_rules_snippet.en.md", os.path.join(root, "core_rules_snippet.en.md"), render_core_snippet(manifest, "en")),
+    ]
+    if rr:
+        checks.extend([
+            ("standalone-rules/AGENTS.core.md", os.path.join(rr, "standalone-rules", "AGENTS.core.md"), render_standalone_core(manifest, "zh", version=ver)),
+            ("standalone-rules/AGENTS.core.en.md", os.path.join(rr, "standalone-rules", "AGENTS.core.en.md"), render_standalone_core(manifest, "en", version=ver)),
+        ])
+    for label, fp, expected in checks:
+        if not os.path.isfile(fp):
+            errors.append(f"[规则源缺失] {label} 不存在（请运行 sync.py --render-rules）")
+            continue
+        actual = _read_utf8(fp)
+        if actual != expected:
+            errors.append(f"[规则源漂移] {label} 与 core_rules.json 渲染结果不一致（请运行 sync.py --render-rules）")
+    return errors, manifest
+
+
 def _load_snippet(root, cfg):
     sp = os.path.join(root, "core_rules_snippet.md")
     if not os.path.isfile(sp):
@@ -279,6 +451,13 @@ def cmd_check(root, cfg):
     print(f"权威源（{len(docs)} 份）| core_snippet={_sha16(snippet)}")
     idx_p = os.path.join(root, "rules", "00-INDEX.md")
     ok = True
+    bind_errs, manifest = verify_core_rule_binding(root)
+    if bind_errs:
+        for be in bind_errs:
+            print(f"  {be}")
+        ok = False
+    elif manifest is not None:
+        print(f"  [已对齐·单源规则] core_rules.json ({len(manifest['core_rules'])} 核心底线 + {len(manifest['review_rules'])} Review 规范)")
     if not os.path.isfile(idx_p):
         print(f"  [缺失] {idx_p}")
         return 1
@@ -562,9 +741,10 @@ def cmd_restore(root, cfg):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.1.2 单一源同步器")
+    parser = argparse.ArgumentParser(description="engineering-habits-kit v2.3.0 单一源同步器")
     parser.add_argument("--root", default=DEFAULT_ROOT, help="规则根目录")
     parser.add_argument("--check", action="store_true", help="只读检查同步与路由状态")
+    parser.add_argument("--render-rules", action="store_true", help="从 core_rules.json 渲染中英文受控片段与独立核心规则文件")
     parser.add_argument("--audit", action="store_true", help="运行引用审计")
     parser.add_argument("--canary", action="store_true", help="仅同步 canary_target")
     parser.add_argument("--restore", action="store_true", help="从 last 备份恢复")
@@ -572,6 +752,16 @@ def main():
     args = parser.parse_args()
 
     root = os.path.abspath(args.root)
+    if args.render_rules:
+        written, errs = render_core_outputs(root)
+        if errs:
+            for e in errs:
+                print(f"[错误] {e}")
+            return 1
+        print(f"[已确认] 已从 core_rules.json 同步渲染 {len(written)} 份规则文件：")
+        for p in written:
+            print(f"  - {p}")
+        return 0
     cfg = load_config(root)
     if args.check:
         return cmd_check(root, cfg)
